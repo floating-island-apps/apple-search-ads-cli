@@ -63,3 +63,7 @@ private-key*
 
 # Config files (contain credentials)
 credentials.json
+
+# Local ASA workflow/process artifacts
+/tmp/
+/outputs/
