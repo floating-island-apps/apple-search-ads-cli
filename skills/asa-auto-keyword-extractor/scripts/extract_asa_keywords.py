@@ -24,7 +24,7 @@ from typing import Any
 
 DEFAULT_ASA_PROJECT = Path("/Users/race-mini/Developer/apple-search-ads-cli")
 DEFAULT_FX_API_URL = "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json"
-DEFAULT_FX_FALLBACK_DIVISOR = 0.68
+DEFAULT_FX_FALLBACK_RATE = 6.8
 FALLBACK_DEFAULT_BID_RMB = 3.0
 AI_NEGATIVE_CAMPAIGN_ID = 2142930091
 AI_NEGATIVE_ADGROUP_ID = 2144406123
@@ -237,10 +237,9 @@ def resolve_usd_cny_rate(args: argparse.Namespace) -> tuple[float, str]:
     try:
         return fetch_usd_cny_rate(args.fx_api_url, args.fx_timeout)
     except ValueError as exc:
-        rate = 1 / DEFAULT_FX_FALLBACK_DIVISOR
         return (
-            rate,
-            f"fallback legacy fx_divisor={DEFAULT_FX_FALLBACK_DIVISOR:g} after external FX failure: {exc}",
+            DEFAULT_FX_FALLBACK_RATE,
+            f"fallback USD/CNY={DEFAULT_FX_FALLBACK_RATE:g} after external FX failure: {exc}",
         )
 
 
@@ -992,7 +991,7 @@ def parse_args() -> argparse.Namespace:
         help="Comma-separated campaign IDs to export. Limited to the fixed brand/industry/competitor campaigns.",
     )
     parser.add_argument("--fx-rate", type=float, help="Manual USD to CNY rate override. When set, RMB = USD * fx_rate.")
-    parser.add_argument("--fx-api-url", default=DEFAULT_FX_API_URL, help="External open-source USD exchange-rate JSON URL. Falls back to legacy fx_divisor=0.68 if unreadable.")
+    parser.add_argument("--fx-api-url", default=DEFAULT_FX_API_URL, help="External open-source USD exchange-rate JSON URL. Falls back to USD/CNY=6.8 if unreadable.")
     parser.add_argument("--fx-timeout", type=float, default=10.0, help="Seconds to wait for the external FX API.")
     parser.add_argument("--fx-divisor", type=float, help="Legacy override. When set, RMB = USD / fx_divisor.")
     parser.add_argument("--report-days", type=int, default=30, help="Lookback window for ASA keyword reports.")
