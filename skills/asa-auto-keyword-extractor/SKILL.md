@@ -101,14 +101,14 @@ The extractor uses:
 - ASA target ad group metadata for status/default bid
 - ASA target ad group targeting keywords for current same-text `EXACT` keyword bid/status; if the same-text `EXACT` keyword already exists in the selected target ad group, mark the row as skipped instead of planning any write
 - ASA keyword report rows for matched current keywords, including Apple `insights.bidRecommendation.suggestedBidAmount` when returned
-- ASA keyword report rows from the fixed industry and competitor target campaigns (`1569166945`, `1568672500`) to calculate dynamic RMB `totalAvgCPI` P25/P50/P75/P90 thresholds for `asa-keyword-bid-planner`
+- ASA keyword report rows from the fixed industry and competitor target campaigns (`1569166945`, `1568672500`) to calculate dynamic RMB `totalAvgCPI` P25/P50/P75/P90 thresholds for `asa-keyword-bid-planner`; this intentionally excludes brand terms because brand CPI is structurally lower and should not pull expansion benchmarks down
 - a live USD/CNY exchange-rate source when converting source CSV USD metrics into RMB
 
 API reads are optimized per target campaign/ad group, then matched back to each keyword. The output is still one row per keyword.
 
 The source CSV performance window is whatever the upstream export used. Columns prefixed `Apple30d_` come from the extractor's ASA keyword report lookback, controlled by `--report-days` and defaulting to 30 days.
 
-The bid planner's CPI factor must use dynamic ASA CLI/API benchmarks when API mode is enabled: pull keyword reports from `中国大陆 - 行业词 - Re / 1569166945` and `中国大陆 - 竞品词 / 1568672500` over the same `--report-days` lookback, take positive RMB `totalAvgCPI` values, and set CPI bands from P25/P50/P75/P90. In `--skip-api` mode or when benchmark rows are unavailable, fall back to static RMB bands `2.00 / 3.00 / 4.00 / 5.00`. The plan records `CPI_Benchmark_Source`, `CPI_Benchmark_Rows`, and `CPI_Benchmark_P25/P50/P75/P90_RMB`.
+The bid planner's CPI factor must use dynamic ASA CLI/API benchmarks when API mode is enabled: pull keyword reports only from `中国大陆 - 行业词 - Re / 1569166945` and `中国大陆 - 竞品词 / 1568672500` over the same `--report-days` lookback, take positive RMB `totalAvgCPI` values, and set CPI bands from P25/P50/P75/P90. Do not include brand campaign data in this benchmark. In `--skip-api` mode or when benchmark rows are unavailable, fall back to static RMB bands `2.00 / 3.00 / 4.00 / 5.00`. The plan records `CPI_Benchmark_Source`, `CPI_Benchmark_Rows`, and `CPI_Benchmark_P25/P50/P75/P90_RMB`.
 
 Campaign and ad group IDs are the source of truth. Names are only display labels for writes. The extractor must use `campaign_id` and `adgroup_id` for existing keyword matching and action planning.
 
@@ -160,7 +160,7 @@ By default the extractor fetches `USD_CNY_rate` from the open-source `fawazahmed
 https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json
 ```
 
-Use `--fx-rate` for a manual USD/CNY override when needed. `--fx-divisor` remains as an explicit legacy override (`RMB = USD / fx_divisor`). If the external exchange-rate source cannot be read, the extractor automatically falls back to a realistic USD/CNY rate of `6.8` (`RMB = USD * 6.8`) and records that fallback in `FX_Source`. The plan records `FX_USD_CNY_Rate` and `FX_Source`.
+Use `--fx-rate` for a manual USD/CNY override when needed. The legacy `--fx-divisor` override has been removed; use `--fx-rate` for real USD/CNY conversion. If the external exchange-rate source cannot be read, the extractor automatically falls back to a realistic USD/CNY rate of `6.8` (`RMB = USD * 6.8`) and records that fallback in `FX_Source`. The plan records `FX_USD_CNY_Rate` and `FX_Source`.
 
 ## Output Actions
 

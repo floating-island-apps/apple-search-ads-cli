@@ -46,6 +46,8 @@ MANAGED_CAMPAIGNS = (
 )
 MANAGED_CAMPAIGN_IDS = {campaign_id for _name, campaign_id in MANAGED_CAMPAIGNS}
 MANAGED_CAMPAIGN_NAMES_BY_ID = {campaign_id: name for name, campaign_id in MANAGED_CAMPAIGNS}
+# CPI benchmark intentionally uses only industry and competitor target campaigns.
+# Brand terms are excluded because their lower CPI would make expansion bids too aggressive.
 CPI_BENCHMARK_CAMPAIGNS = (
     ("行业词", 1569166945),
     ("竞品词", 1568672500),
@@ -230,10 +232,6 @@ def resolve_usd_cny_rate(args: argparse.Namespace) -> tuple[float, str]:
         if args.fx_rate <= 0:
             raise ValueError("--fx-rate 必须大于 0")
         return args.fx_rate, "manual --fx-rate"
-    if args.fx_divisor is not None:
-        if args.fx_divisor <= 0:
-            raise ValueError("--fx-divisor 必须大于 0")
-        return 1 / args.fx_divisor, f"legacy --fx-divisor {args.fx_divisor:g}"
     try:
         return fetch_usd_cny_rate(args.fx_api_url, args.fx_timeout)
     except ValueError as exc:
@@ -243,7 +241,7 @@ def resolve_usd_cny_rate(args: argparse.Namespace) -> tuple[float, str]:
         )
 
 
-def bid_direction(current_bid: float | None, final_bid: float | None, action: str) -> str:
+def bid_direction(current_bid: float | None, final_bid: float, action: str) -> str:
     if action == SKIP_EXISTING_ACTION:
         return "已存在"
     if action == IGNORE_ACTION:
@@ -256,8 +254,6 @@ def bid_direction(current_bid: float | None, final_bid: float | None, action: st
         return "新增"
     if current_bid is None:
         return "新增"
-    if final_bid is None:
-        return "待确认"
     delta = final_bid - current_bid
     if abs(delta) < 0.025:
         return "持平"
@@ -826,7 +822,7 @@ def build_plan(args: argparse.Namespace) -> tuple[Path, Path, list[dict[str, Any
                 planned_adgroup_default_bid_source = "AI target assignment 默认Bid_RMB"
                 if planned_adgroup_default_bid > target.default_bid:
                     planned_adgroup_default_bid_source += f"；最低有效出价 {MIN_VALID_BID_RMB:.2f} RMB 生效"
-            elif final_bid is not None and final_bid > 0:
+            elif final_bid > 0:
                 planned_adgroup_default_bid = max(MIN_VALID_BID_RMB, final_bid)
                 planned_adgroup_default_bid_source = "asa-keyword-bid-planner 最终建议"
             else:
@@ -993,7 +989,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fx-rate", type=float, help="Manual USD to CNY rate override. When set, RMB = USD * fx_rate.")
     parser.add_argument("--fx-api-url", default=DEFAULT_FX_API_URL, help="External open-source USD exchange-rate JSON URL. Falls back to USD/CNY=6.8 if unreadable.")
     parser.add_argument("--fx-timeout", type=float, default=10.0, help="Seconds to wait for the external FX API.")
-    parser.add_argument("--fx-divisor", type=float, help="Legacy override. When set, RMB = USD / fx_divisor.")
     parser.add_argument("--report-days", type=int, default=30, help="Lookback window for ASA keyword reports.")
     parser.add_argument("--skip-api", action="store_true", help="Do not read ASA API; build from CSV and AI target assignment only.")
     return parser.parse_args()
@@ -1004,7 +999,7 @@ def main() -> int:
     if args.export_inventory:
         try:
             output = export_inventory(args)
-        except ValueError as exc:
+        except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
         print(f"INVENTORY: {output}")
@@ -1022,7 +1017,7 @@ def main() -> int:
         return 2
     try:
         output, summary_output, rows = build_plan(args)
-    except ValueError as exc:
+    except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     action_counts = Counter(row["建议动作"] for row in rows)
