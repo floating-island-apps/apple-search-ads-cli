@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import re
 import sys
 import urllib.request
@@ -45,11 +46,16 @@ MANAGED_CAMPAIGNS = (
 )
 MANAGED_CAMPAIGN_IDS = {campaign_id for _name, campaign_id in MANAGED_CAMPAIGNS}
 MANAGED_CAMPAIGN_NAMES_BY_ID = {campaign_id: name for name, campaign_id in MANAGED_CAMPAIGNS}
+CPI_BENCHMARK_CAMPAIGNS = (
+    ("行业词", 1569166945),
+    ("竞品词", 1568672500),
+)
 BID_RULES_DIR = Path("/Users/race-mini/.agents/skills/asa-keyword-bid-planner/scripts")
 sys.path.insert(0, str(BID_RULES_DIR))
 import bid_rules  # noqa: E402
 
 MIN_VALID_BID_RMB = getattr(bid_rules, "MIN_VALID_BID_RMB", 0.50)
+DEFAULT_CPI_THRESHOLDS_RMB = getattr(bid_rules, "DEFAULT_CPI_THRESHOLDS_RMB", (2.00, 3.00, 4.00, 5.00))
 
 
 @dataclass(frozen=True)
@@ -150,6 +156,32 @@ def to_float(value: Any) -> float | None:
 def money_amount(value: Any) -> float | None:
     if isinstance(value, dict):
         return to_float(value.get("amount"))
+    return None
+
+
+def percentile(values: list[float], percent: float) -> float | None:
+    clean = sorted(value for value in values if math.isfinite(value) and value > 0)
+    if not clean:
+        return None
+    if len(clean) == 1:
+        return clean[0]
+    position = (len(clean) - 1) * percent / 100
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return clean[lower]
+    return clean[lower] * (upper - position) + clean[upper] * (position - lower)
+
+
+def total_cpi_from_report_row(row: dict[str, Any]) -> float | None:
+    total = row.get("total") or {}
+    cpi = money_amount(total.get("totalAvgCPI"))
+    if cpi is not None and cpi > 0:
+        return cpi
+    spend = money_amount(total.get("localSpend"))
+    installs = to_float(total.get("totalInstalls"))
+    if spend is not None and installs and installs > 0:
+        return spend / installs
     return None
 
 
@@ -494,6 +526,17 @@ def build_summary(output_csv: Path, rows: list[dict[str, Any]], summary_output: 
     executable_rows = [row for row in rows if row.get("建议动作") in EXECUTABLE_ACTIONS]
     fx_rate = rows[0].get("FX_USD_CNY_Rate", "") if rows else ""
     fx_source = rows[0].get("FX_Source", "") if rows else ""
+    cpi_benchmark_source = rows[0].get("CPI_Benchmark_Source", "") if rows else ""
+    cpi_benchmark_rows = rows[0].get("CPI_Benchmark_Rows", "") if rows else ""
+    cpi_benchmark_bands = " / ".join(
+        str(value or "-")
+        for value in (
+            rows[0].get("CPI_Benchmark_P25_RMB") if rows else "",
+            rows[0].get("CPI_Benchmark_P50_RMB") if rows else "",
+            rows[0].get("CPI_Benchmark_P75_RMB") if rows else "",
+            rows[0].get("CPI_Benchmark_P90_RMB") if rows else "",
+        )
+    )
 
     parts = [
         "# ASA Auto Keyword Extractor 调整计划",
@@ -506,6 +549,8 @@ def build_summary(output_csv: Path, rows: list[dict[str, Any]], summary_output: 
         f"- Apple Recommended 命中: {len(apple_rows)}",
         f"- USD/CNY 汇率: {fx_rate or '-'}",
         f"- 汇率来源: {fx_source or '-'}",
+        f"- CPI 动态分位阈值 P25/P50/P75/P90: {cpi_benchmark_bands}",
+        f"- CPI 阈值来源: {cpi_benchmark_source or '-'}；样本行: {cpi_benchmark_rows or '-'}",
         "",
         "## 动作统计",
         "",
@@ -637,6 +682,43 @@ def fetch_api_context(
     return resolved_targets, campaign_meta, adgroup_meta, keywords_by_pair, report_by_key
 
 
+def fetch_dynamic_cpi_thresholds(
+    client: Any,
+    report_days: int,
+) -> tuple[tuple[float, float, float, float], str, int]:
+    start = datetime.now() - timedelta(days=report_days)
+    end = datetime.now()
+    cpi_values: list[float] = []
+    source_parts: list[str] = []
+    for label, campaign_id in CPI_BENCHMARK_CAMPAIGNS:
+        rows = client.get_keyword_report(campaign_id, start, end)
+        usable = 0
+        for row in rows:
+            cpi = total_cpi_from_report_row(row)
+            if cpi is not None and cpi > 0:
+                cpi_values.append(cpi)
+                usable += 1
+        source_parts.append(f"{label}/{campaign_id} rows={usable}")
+
+    p25 = percentile(cpi_values, 25)
+    p50 = percentile(cpi_values, 50)
+    p75 = percentile(cpi_values, 75)
+    p90 = percentile(cpi_values, 90)
+    if None in (p25, p50, p75, p90):
+        return (
+            DEFAULT_CPI_THRESHOLDS_RMB,
+            f"fallback static CPI bands; ASA benchmark rows unavailable for {report_days}d",
+            len(cpi_values),
+        )
+
+    thresholds = bid_rules.normalize_cpi_thresholds([p25, p50, p75, p90])
+    source = (
+        f"ASA keyword reports {report_days}d P25/P50/P75/P90 from "
+        f"{'; '.join(source_parts)}"
+    )
+    return thresholds, source, len(cpi_values)
+
+
 def build_plan(args: argparse.Namespace) -> tuple[Path, Path, list[dict[str, Any]]]:
     source_rows, _source_fields = read_csv(args.input)
     keywords = [row.get("Keyword", "").strip() for row in source_rows]
@@ -649,9 +731,13 @@ def build_plan(args: argparse.Namespace) -> tuple[Path, Path, list[dict[str, Any
     adgroup_meta: dict[tuple[int, int], dict[str, Any]] = {}
     keywords_by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
     report_by_key: dict[tuple[int, int, str], dict[str, Any]] = {}
+    cpi_thresholds = DEFAULT_CPI_THRESHOLDS_RMB
+    cpi_threshold_source = "fallback static CPI bands because --skip-api was used"
+    cpi_threshold_rows = 0
     if not args.skip_api:
         client = load_client(args.asa_project)
         targets, campaign_meta, adgroup_meta, keywords_by_pair, report_by_key = fetch_api_context(client, keywords, targets, args.report_days)
+        cpi_thresholds, cpi_threshold_source, cpi_threshold_rows = fetch_dynamic_cpi_thresholds(client, args.report_days)
 
     out_rows: list[dict[str, Any]] = []
     for source, target in zip(source_rows, targets):
@@ -708,6 +794,7 @@ def build_plan(args: argparse.Namespace) -> tuple[Path, Path, list[dict[str, Any
             cvr=cvr,
             category=target.category,
             cap=cap,
+            cpi_thresholds=cpi_thresholds,
         )
 
         total = report_row.get("total") or {}
@@ -814,6 +901,12 @@ def build_plan(args: argparse.Namespace) -> tuple[Path, Path, list[dict[str, Any
                 "CVR": fmt_pct(cvr),
                 "CPI_USD": fmt_money(cpi_usd),
                 "CPI_RMB_按汇率": fmt_money(cpi_rmb),
+                "CPI_Benchmark_Source": cpi_threshold_source,
+                "CPI_Benchmark_Rows": cpi_threshold_rows,
+                "CPI_Benchmark_P25_RMB": fmt_money(cpi_thresholds[0]),
+                "CPI_Benchmark_P50_RMB": fmt_money(cpi_thresholds[1]),
+                "CPI_Benchmark_P75_RMB": fmt_money(cpi_thresholds[2]),
+                "CPI_Benchmark_P90_RMB": fmt_money(cpi_thresholds[3]),
                 "CPC_USD": fmt_money(cpc_usd),
                 "CPC_RMB_按汇率": fmt_money(cpc_rmb),
                 "目标Campaign": target_campaign_name,

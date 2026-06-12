@@ -9,6 +9,7 @@ from __future__ import annotations
 
 MIN_VALID_BID_RMB = 0.50
 MIN_POSITIVE_BID = MIN_VALID_BID_RMB
+DEFAULT_CPI_THRESHOLDS_RMB = (2.00, 3.00, 4.00, 5.00)
 
 
 def round05(value: float) -> float:
@@ -16,17 +17,36 @@ def round05(value: float) -> float:
     return round(round(value / 0.05) * 0.05, 2)
 
 
-def cpi_factor(cpi_rmb: float | None) -> tuple[float, str]:
+def normalize_cpi_thresholds(
+    thresholds: tuple[float, float, float, float] | list[float] | None,
+) -> tuple[float, float, float, float]:
+    if not thresholds or len(thresholds) < 4:
+        return DEFAULT_CPI_THRESHOLDS_RMB
+    try:
+        p25, p50, p75, p90 = tuple(float(value) for value in thresholds[:4])
+    except (TypeError, ValueError):
+        return DEFAULT_CPI_THRESHOLDS_RMB
+    values = (p25, p50, p75, p90)
+    if any(value <= 0 for value in values) or values != tuple(sorted(values)):
+        return DEFAULT_CPI_THRESHOLDS_RMB
+    return values
+
+
+def cpi_factor(
+    cpi_rmb: float | None,
+    cpi_thresholds: tuple[float, float, float, float] | list[float] | None = None,
+) -> tuple[float, str]:
     if cpi_rmb is None:
         return 0.85, "CPI缺失"
-    if cpi_rmb <= 0.70:
-        return 1.15, "CPI优秀"
-    if cpi_rmb <= 1.10:
-        return 1.00, "CPI健康"
-    if cpi_rmb <= 1.35:
-        return 0.85, "CPI偏高"
-    if cpi_rmb <= 1.80:
-        return 0.65, "CPI高"
+    p25, p50, p75, p90 = normalize_cpi_thresholds(cpi_thresholds)
+    if cpi_rmb <= p25:
+        return 1.15, "CPI优秀(P25内)"
+    if cpi_rmb <= p50:
+        return 1.00, "CPI健康(P50内)"
+    if cpi_rmb <= p75:
+        return 0.85, "CPI偏高(P75内)"
+    if cpi_rmb <= p90:
+        return 0.65, "CPI高(P90内)"
     return 0.50, "CPI过高"
 
 
@@ -75,12 +95,13 @@ def cost_control_bid(
     cvr: float | None,
     category: str,
     cap: float | None,
+    cpi_thresholds: tuple[float, float, float, float] | list[float] | None = None,
 ) -> tuple[float, float, str]:
     """Estimate a conservative Max CPT bid from CSV performance metrics."""
     if cpc_rmb is None:
         cpc_rmb = 0.30
     buffer, buffer_label = sample_buffer(installs, cvr)
-    factor, factor_label = cpi_factor(cpi_rmb)
+    factor, factor_label = cpi_factor(cpi_rmb, cpi_thresholds)
     conversion_factor, conversion_label = cvr_factor(cvr)
     raw = cpc_rmb * buffer * factor * conversion_factor
     note = (
