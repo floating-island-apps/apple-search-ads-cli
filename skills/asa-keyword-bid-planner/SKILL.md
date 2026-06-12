@@ -59,7 +59,7 @@ cost_control = CPC_RMB * sample_buffer * CPI_performance_factor * CVR_performanc
 The module applies:
 
 - sample buffers based on install volume
-- CPI performance factors using RMB `totalAvgCPI` percentile bands supplied by the caller: `<=P25` excellent, `<=P50` healthy, `<=P75` elevated, `<=P90` high, and `>P90` too high; when no caller thresholds are provided, fallback bands are `2.00 / 3.00 / 4.00 / 5.00` RMB
+- CPI performance factors using RMB `totalAvgCPI` percentile bands supplied by the caller: `<=P25` excellent, `<=P50` good, `<=P75` healthy, `<=P90` normal, and only `>P90` elevated; when no caller thresholds are provided, fallback bands are `2.00 / 3.00 / 4.00 / 5.00` RMB
 - CVR performance factors: poor conversion lowers the bid; strong conversion raises the affordable Max CPT
 - no category-specific bid floor; a global minimum bid floor of RMB `0.50` prevents underbidding
 - optional cap from a known backend/current reference bid

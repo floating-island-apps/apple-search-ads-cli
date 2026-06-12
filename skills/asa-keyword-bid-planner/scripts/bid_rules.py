@@ -42,12 +42,12 @@ def cpi_factor(
     if cpi_rmb <= p25:
         return 1.15, "CPI优秀(P25内)"
     if cpi_rmb <= p50:
-        return 1.00, "CPI健康(P50内)"
+        return 1.05, "CPI较好(P50内)"
     if cpi_rmb <= p75:
-        return 0.85, "CPI偏高(P75内)"
+        return 1.00, "CPI健康(P75内)"
     if cpi_rmb <= p90:
-        return 0.65, "CPI高(P90内)"
-    return 0.50, "CPI过高"
+        return 1.00, "CPI正常(P90内)"
+    return 0.85, "CPI偏高(超过P90)"
 
 
 def sample_buffer(installs: float, cvr: float | None) -> tuple[float, str]:
