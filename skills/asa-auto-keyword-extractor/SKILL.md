@@ -157,7 +157,7 @@ By default the extractor fetches `USD_CNY_rate` from the open-source `fawazahmed
 https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json
 ```
 
-Use `--fx-rate` for a manual USD/CNY override when needed. `--fx-divisor` remains only as an explicit legacy override; do not rely on the old default `0.68` divisor. The plan records `FX_USD_CNY_Rate` and `FX_Source`.
+Use `--fx-rate` for a manual USD/CNY override when needed. `--fx-divisor` remains as an explicit legacy override. If the external exchange-rate source cannot be read, the extractor automatically falls back to the legacy divisor `0.68`, equivalent to `RMB = USD / 0.68`, and records that fallback in `FX_Source`. The plan records `FX_USD_CNY_Rate` and `FX_Source`.
 
 ## Output Actions
 
