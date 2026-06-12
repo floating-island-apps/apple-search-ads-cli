@@ -68,7 +68,7 @@ Keyword,分类,目标Campaign,Campaign_ID,目标AdGroup,AdGroup_ID,默认Bid_RMB
 联想健康生活,竞品词,中国大陆 - 竞品词,1568672500,联想健康生活,,3.00,明确第三方应用/竞品名称，竞品 Campaign 下无同名组,高
 ```
 
-`默认Bid_RMB` is optional. If it is present, the extractor uses it as the planned new ad group's default bid and as the cost-control cap. If it is missing, the extractor must use `asa-keyword-bid-planner` with the source CSV metrics to calculate `计划AdGroup默认Bid_RMB`; only if the bid planner cannot produce a valid positive value may it fall back to `3.00` RMB. The plan CSV records both `计划AdGroup默认Bid_RMB` and `计划AdGroup默认Bid来源`.
+`默认Bid_RMB` is optional. If it is present, the extractor uses it as the planned new ad group's default bid and as the cost-control cap, with a minimum effective bid of RMB `0.50`. If it is missing, the extractor must use `asa-keyword-bid-planner` with the source CSV metrics to calculate `计划AdGroup默认Bid_RMB`; only if the bid planner cannot be called may it fall back to `3.00` RMB. The plan CSV records both `计划AdGroup默认Bid_RMB` and `计划AdGroup默认Bid来源`.
 
 6. Run the extractor script with both the user's automated ASA CSV and the AI target assignment CSV:
 

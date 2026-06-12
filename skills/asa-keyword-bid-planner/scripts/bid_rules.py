@@ -7,7 +7,8 @@ recommendations out. It performs no Apple Search Ads API calls and no writes.
 from __future__ import annotations
 
 
-MIN_POSITIVE_BID = 1.50
+MIN_VALID_BID_RMB = 0.50
+MIN_POSITIVE_BID = MIN_VALID_BID_RMB
 
 
 def round05(value: float) -> float:
@@ -63,7 +64,7 @@ def cvr_factor(cvr: float | None) -> tuple[float, str]:
 
 
 def floor_for_category(_category: str) -> float:
-    return MIN_POSITIVE_BID
+    return MIN_VALID_BID_RMB
 
 
 def cost_control_bid(
@@ -82,20 +83,20 @@ def cost_control_bid(
     factor, factor_label = cpi_factor(cpi_rmb)
     conversion_factor, conversion_label = cvr_factor(cvr)
     raw = cpc_rmb * buffer * factor * conversion_factor
-    value = max(floor_for_category(category), raw)
-    if cap and cap > 0:
-        value = min(value, cap)
-    value = max(MIN_POSITIVE_BID, value)
-    value = round05(value)
     note = (
         f"CPC_RMB {cpc_rmb:.2f} × 样本缓冲{buffer:.2f}({buffer_label}) "
         f"× CPI系数{factor:.2f}({factor_label}) "
         f"× CVR系数{conversion_factor:.2f}({conversion_label})"
     )
+    value = max(floor_for_category(category), raw)
+    if cap and cap > 0:
+        value = min(value, cap)
+    value = max(MIN_VALID_BID_RMB, value)
+    value = round05(value)
     if cap and cap > 0:
         note += f"，并用参考上限 {cap:.2f} RMB 封顶"
-    if value == MIN_POSITIVE_BID:
-        note += f"，最低出价 {MIN_POSITIVE_BID:.2f} RMB 生效"
+    if value == MIN_VALID_BID_RMB:
+        note += f"，最低有效出价 {MIN_VALID_BID_RMB:.2f} RMB 生效"
     return value, raw, note
 
 
@@ -135,7 +136,11 @@ def apple_aware_bid(
                 value = min(current, old)
                 strategy = "转化偏弱，下调/不放量"
                 note = "Apple Rec 高于当前价，但近 30 天转化率偏弱；不因推荐价盲目上调，按成本控制价收敛。"
-                return round05(value), strategy, note
+                value = round05(value)
+                if value < MIN_VALID_BID_RMB:
+                    value = MIN_VALID_BID_RMB
+                    note += f" 最低有效出价 {MIN_VALID_BID_RMB:.2f} RMB 生效。"
+                return value, strategy, note
             if has_volume and healthy and conversion_good:
                 step_mult = 1.35
                 strategy = "Apple-aware 分阶段上调"
@@ -161,4 +166,8 @@ def apple_aware_bid(
         strategy = "Apple-aware 新增参考"
         note = f"无当前价；最终价取 65% AppleRec + 35% 成本控制建议，上限不超过 Apple Rec {apple:.2f}。"
 
-    return round05(value), strategy, note
+    value = round05(value)
+    if value < MIN_VALID_BID_RMB:
+        value = MIN_VALID_BID_RMB
+        note += f" 最低有效出价 {MIN_VALID_BID_RMB:.2f} RMB 生效。"
+    return value, strategy, note

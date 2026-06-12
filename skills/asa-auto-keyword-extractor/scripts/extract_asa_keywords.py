@@ -49,6 +49,8 @@ BID_RULES_DIR = Path("/Users/race-mini/.agents/skills/asa-keyword-bid-planner/sc
 sys.path.insert(0, str(BID_RULES_DIR))
 import bid_rules  # noqa: E402
 
+MIN_VALID_BID_RMB = getattr(bid_rules, "MIN_VALID_BID_RMB", 0.50)
+
 
 @dataclass(frozen=True)
 class Target:
@@ -734,10 +736,12 @@ def build_plan(args: argparse.Namespace) -> tuple[Path, Path, list[dict[str, Any
         planned_adgroup_default_bid_source = ""
         if target.campaign_id and not target.adgroup_id and clean_adgroup_candidate(target.adgroup_name):
             if target.default_bid is not None and target.default_bid > 0:
-                planned_adgroup_default_bid = target.default_bid
+                planned_adgroup_default_bid = max(MIN_VALID_BID_RMB, target.default_bid)
                 planned_adgroup_default_bid_source = "AI target assignment 默认Bid_RMB"
+                if planned_adgroup_default_bid > target.default_bid:
+                    planned_adgroup_default_bid_source += f"；最低有效出价 {MIN_VALID_BID_RMB:.2f} RMB 生效"
             elif final_bid is not None and final_bid > 0:
-                planned_adgroup_default_bid = final_bid
+                planned_adgroup_default_bid = max(MIN_VALID_BID_RMB, final_bid)
                 planned_adgroup_default_bid_source = "asa-keyword-bid-planner 最终建议"
             else:
                 planned_adgroup_default_bid = FALLBACK_DEFAULT_BID_RMB
