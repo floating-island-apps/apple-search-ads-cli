@@ -7,7 +7,7 @@ recommendations out. It performs no Apple Search Ads API calls and no writes.
 from __future__ import annotations
 
 
-MIN_POSITIVE_BID = 0.05
+MIN_POSITIVE_BID = 1.50
 
 
 def round05(value: float) -> float:
@@ -85,6 +85,7 @@ def cost_control_bid(
     value = max(floor_for_category(category), raw)
     if cap and cap > 0:
         value = min(value, cap)
+    value = max(MIN_POSITIVE_BID, value)
     value = round05(value)
     note = (
         f"CPC_RMB {cpc_rmb:.2f} × 样本缓冲{buffer:.2f}({buffer_label}) "
@@ -93,6 +94,8 @@ def cost_control_bid(
     )
     if cap and cap > 0:
         note += f"，并用参考上限 {cap:.2f} RMB 封顶"
+    if value == MIN_POSITIVE_BID:
+        note += f"，最低出价 {MIN_POSITIVE_BID:.2f} RMB 生效"
     return value, raw, note
 
 

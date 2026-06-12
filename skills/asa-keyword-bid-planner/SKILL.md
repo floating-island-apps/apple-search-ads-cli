@@ -61,7 +61,7 @@ The module applies:
 - sample buffers based on install volume
 - CPI performance factors
 - CVR performance factors: poor conversion lowers the bid; strong conversion raises the affordable Max CPT
-- no category-specific bid floor; only a minimal positive technical floor of RMB `0.05` prevents a zero bid
+- no category-specific bid floor; a global minimum bid floor of RMB `1.50` prevents underbidding
 - optional cap from a known backend/current reference bid
 - rounding to the nearest RMB `0.05`
 
