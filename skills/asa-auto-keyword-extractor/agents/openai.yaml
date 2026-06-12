@@ -1,0 +1,4 @@
+interface:
+  display_name: "ASA Auto Keyword Extractor"
+  short_description: "AI-routed ASA extraction with Feishu report"
+  default_prompt: "Use $asa-auto-keyword-extractor to export current ASA campaign/ad group inventory, have AI assign keyword targets, plan extraction from an automated CSV, execute requested rows autonomously, produce a keyword-level report, and send the final result to Feishu."

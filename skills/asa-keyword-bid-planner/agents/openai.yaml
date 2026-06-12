@@ -1,0 +1,4 @@
+interface:
+  display_name: "ASA Keyword Bid Planner"
+  short_description: "Reusable ASA Max CPT bid rules"
+  default_prompt: "Use $asa-keyword-bid-planner to explain or reuse the Apple-aware Max CPT bid calculation rules."
