@@ -34,6 +34,7 @@ venv.bak/
 uv.lock
 
 # IDE
+.DS_Store
 .idea/
 .vscode/
 *.swp
@@ -63,7 +64,9 @@ private-key*
 
 # Config files (contain credentials)
 credentials.json
+.metabase
 
 # Local ASA workflow/process artifacts
+/.asa-cli.zip
 /tmp/
 /outputs/

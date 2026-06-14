@@ -666,13 +666,18 @@ class SearchAdsClient:
             return False
 
     def update_keyword_bid(
-        self, campaign_id: int, ad_group_id: int, keyword_id: int, bid_amount: float
+        self,
+        campaign_id: int,
+        ad_group_id: int,
+        keyword_id: int,
+        bid_amount: float,
+        currency: str = "USD",
     ) -> Optional[dict[str, Any]]:
         """Update bid amount for a keyword."""
         try:
             # Use bulk update endpoint with keyword object including ID
             update_data = [
-                {"id": keyword_id, "bidAmount": {"amount": str(bid_amount), "currency": "USD"}}
+                {"id": keyword_id, "bidAmount": {"amount": str(bid_amount), "currency": currency}}
             ]
             response = self._request(
                 "PUT",

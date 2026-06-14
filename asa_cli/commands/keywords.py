@@ -678,7 +678,8 @@ def update_bid(
     campaign_id: Optional[int] = typer.Option(None, "--campaign", "-c", help="Campaign ID"),
     ad_group_id: Optional[int] = typer.Option(None, "--ad-group", "-g", help="Ad group ID"),
     keyword_id: Optional[int] = typer.Option(None, "--keyword", "-k", help="Keyword ID"),
-    bid: float = typer.Option(..., "--bid", "-b", help="New bid amount (USD)"),
+    bid: float = typer.Option(..., "--bid", "-b", help="New bid amount"),
+    currency: str = typer.Option("USD", "--currency", help="Bid currency, e.g. USD or RMB"),
 ):
     """Update bid amount for a keyword."""
     credentials = load_credentials()
@@ -719,7 +720,11 @@ def update_bid(
 
         for idx, kw in enumerate(keywords, 1):
             current_bid = kw.get("bidAmount", {})
-            bid_str = f"${current_bid.get('amount', '?')}" if current_bid else "-"
+            bid_str = (
+                f"{current_bid.get('amount', '?')} {current_bid.get('currency', '')}".strip()
+                if current_bid
+                else "-"
+            )
             table.add_row(str(idx), kw.get("text", ""), bid_str, kw.get("status", ""))
 
         console.print(table)
@@ -731,11 +736,12 @@ def update_bid(
                 break
             console.print("[red]Invalid selection.[/red]")
 
-    with console.status(f"[bold blue]Updating bid to ${bid}..."):
-        result = client.update_keyword_bid(campaign_id, ad_group_id, keyword_id, bid)
+    currency = currency.upper()
+    with console.status(f"[bold blue]Updating bid to {bid:.2f} {currency}..."):
+        result = client.update_keyword_bid(campaign_id, ad_group_id, keyword_id, bid, currency)
 
     if result:
-        console.print(f"[green]Updated keyword {keyword_id} bid to ${bid}.[/green]")
+        console.print(f"[green]Updated keyword {keyword_id} bid to {bid:.2f} {currency}.[/green]")
     else:
         console.print(f"[red]Failed to update bid for keyword {keyword_id}.[/red]")
 
@@ -1180,9 +1186,10 @@ def find_keywords(
 
 @app.command("update-bids-bulk")
 def update_bids_bulk(
-    bid: float = typer.Option(..., "--bid", "-b", help="New bid amount (USD) for all keywords"),
+    bid: float = typer.Option(..., "--bid", "-b", help="New bid amount for all keywords"),
     campaign_id: Optional[int] = typer.Option(None, "--campaign", "-c", help="Campaign ID"),
     ad_group_id: Optional[int] = typer.Option(None, "--ad-group", "-g", help="Ad group ID"),
+    currency: str = typer.Option("USD", "--currency", help="Bid currency, e.g. USD or RMB"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation prompt"),
 ):
     """Update all keyword bids in a campaign/ad group at once."""
@@ -1214,6 +1221,7 @@ def update_bids_bulk(
     if not keywords:
         console.print("[yellow]No keywords found.[/yellow]")
         return
+    currency = currency.upper()
 
     # Show current bids
     table = Table(title="Current Bids", show_header=True)
@@ -1225,17 +1233,21 @@ def update_bids_bulk(
 
     for kw in keywords:
         current_bid = kw.get("bidAmount", {})
-        current_str = f"${current_bid.get('amount', '?')}" if current_bid else "-"
+        current_str = (
+            f"{current_bid.get('amount', '?')} {current_bid.get('currency', '')}".strip()
+            if current_bid
+            else "-"
+        )
         table.add_row(
             str(kw.get("id")),
             kw.get("text", ""),
             current_str,
-            f"${bid:.2f}",
+            f"{bid:.2f} {currency}",
             kw.get("status", ""),
         )
 
     console.print(table)
-    console.print(f"\n[bold]Updating {len(keywords)} keyword(s) to ${bid:.2f}[/bold]")
+    console.print(f"\n[bold]Updating {len(keywords)} keyword(s) to {bid:.2f} {currency}[/bold]")
 
     if not force and not Confirm.ask("\nProceed?"):
         console.print("[yellow]Cancelled.[/yellow]")
@@ -1243,7 +1255,7 @@ def update_bids_bulk(
 
     # Build bulk update payload
     updates = [
-        {"id": kw.get("id"), "bidAmount": {"amount": str(bid), "currency": "USD"}}
+        {"id": kw.get("id"), "bidAmount": {"amount": str(bid), "currency": currency}}
         for kw in keywords
     ]
 
@@ -1251,6 +1263,8 @@ def update_bids_bulk(
         result = client.update_keywords_bulk(campaign_id, ad_group_id, updates)
 
     if result is not None:
-        console.print(f"\n[bold green]Updated {len(keywords)} keyword bids to ${bid:.2f}.[/bold green]")
+        console.print(
+            f"\n[bold green]Updated {len(keywords)} keyword bids to {bid:.2f} {currency}.[/bold green]"
+        )
     else:
         console.print("[red]Failed to update keyword bids.[/red]")
