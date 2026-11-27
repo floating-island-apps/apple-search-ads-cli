@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![Apple Ads API v5](https://img.shields.io/badge/Apple%20Ads%20API-v5-black.svg)](https://developer.apple.com/documentation/apple_ads)
+[![Apple Ads Platform API v1](https://img.shields.io/badge/Apple%20Ads%20Platform%20API-v1-black.svg)](https://developer.apple.com/documentation/apple-ads-platform-api)
 
 ```bash
 # Add keywords with automatic routing
@@ -20,8 +20,8 @@ $ asa keywords add "photo editor,image filter" --type category
 - **🎯 4-Campaign Structure** — Implements Apple's best practices with Brand, Category, Competitor, and Discovery campaigns
 - **🔀 Smart Keyword Routing** — Add keywords once; they're automatically distributed to the right campaigns with the right match types
 - **📈 Automated Optimization** — One command analyzes Discovery, promotes winners, and blocks losers
-- **📊 Rich Reporting** — Performance summaries, keyword reports, search term analysis, impression share, ad-level reports, bid recommendations, and async custom reports
-- **💰 Budget Management** — Monitor budget orders, check campaign budget health with color-coded status
+- **📊 Rich Reporting** — Performance summaries, keyword reports, search term analysis, impression share, ad-level reports, bid recommendations, and locally saved impression-share reports
+- **💰 Budget Management** — Monitor shared budgets, check campaign budget health with color-coded status
 - **🌍 Geo Targeting** — Search locations, view and set campaign geo targeting by country/region
 - **🎨 Ad Management** — List, create, and delete ad variations; manage creatives and product pages; view rejection reasons
 - **🔐 Access Control** — List ACLs, check user info, search apps, verify eligibility, list supported countries
@@ -71,6 +71,12 @@ asa campaigns audit
    ```
 4. Upload the public key to Apple Ads dashboard
 5. Note your **Client ID**, **Team ID**, **Key ID**, and **Org ID**
+
+Use `asa acl list` to find the v1 ad account ID. Set `ASA_AD_ACCOUNT_ID`
+for the current process or add `ad_account_id` to `~/.asa-cli/credentials.json`.
+Existing OAuth credentials work with v1. The CLI can discover the account
+from Apple when the configured organization resolves unambiguously or Apple
+lists an account with the same ID as the existing organization configuration.
 
 </details>
 
@@ -145,26 +151,27 @@ asa reports ads
 # Bid recommendations (from Apple's keyword insights)
 asa reports bid-recommendations
 
-# Async custom reports (large date ranges)
-asa reports custom --days 90 --granularity WEEKLY
-asa reports custom-list                        # List pending/completed reports
-asa reports custom-get <ID>                    # Download specific report
+# Query and save an impression-share report for the active app
+asa reports custom --days 30
+asa reports custom-list
+asa reports custom-get <ID>                    # Show the locally saved JSON path
 ```
 
 ### Budget Management
 
 ```bash
-# List budget orders
+# List shared budgets
 asa budget list
 
 # Campaign budget health (color-coded)
 asa budget status
 
-# Get budget order details
+# Get shared budget details
 asa budget get <ID>
 
-# Create a budget order
-asa budget create --name "Q1 2025" --amount 5000 --start 2025-01-01 --end 2025-03-31
+# Create a shared budget with the billing details required by Apple
+asa budget create --name "Q1 2027" --budget 5000 --start 2027-01-01 --end 2027-03-31 \
+  --buyer-name "Jane Example" --email buyer@example.com --billing-email billing@example.com
 ```
 
 ### Geo Targeting
@@ -300,7 +307,7 @@ Configuration is stored in `~/.asa-cli/`:
 
 ## 📡 API Coverage
 
-Full Apple Search Ads Campaign Management API v5 coverage — 72 API methods across 15 categories:
+The CLI uses the Apple Ads Platform API v1 for all Apple Ads requests.
 
 | Category | Operations |
 |----------|------------|
@@ -310,9 +317,9 @@ Full Apple Search Ads Campaign Management API v5 coverage — 72 API methods acr
 | **Campaign Negatives** | list, find, add, update, delete |
 | **Ad Group Negatives** | list, find, add, update, delete |
 | **Reports** | campaign, keyword, ad group, search terms, impression share |
-| **Custom Reports** | create (async), get, list |
+| **Saved Impression Share Reports** | query, save, get, list |
 | **Ad-Level Reports** | campaign ads, keyword by ad group, search terms by ad group |
-| **Budget Orders** | list, get, create |
+| **Shared Budgets** | list, get, create |
 | **Geo Targeting** | search locations, get geo data, get/set campaign targeting |
 | **Ads / Variations** | list, create, delete |
 | **Creatives** | list creative sets, product page results, rejection reasons |
@@ -332,7 +339,7 @@ Claude: [Runs asa keywords add "photo editor,image filter,picture effects" --typ
 ## 📚 Documentation
 
 - [Apple Search Ads Best Practices](https://ads.apple.com/app-store/best-practices/campaign-structure)
-- [Apple Ads API Documentation](https://developer.apple.com/documentation/apple_ads)
+- [Apple Ads API Documentation](https://developer.apple.com/documentation/apple-ads-platform-api)
 - [SKILL.md](SKILL.md) — Full command reference for Claude Code
 - [API Completion Plan](docs/API-COMPLETION-PLAN.md) — Implementation roadmap
 

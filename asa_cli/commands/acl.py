@@ -32,7 +32,8 @@ def list_acls():
 
     table = Table(title="Organizations & Roles", show_header=True, header_style="bold magenta")
     table.add_column("Org ID", style="cyan")
-    table.add_column("Org Name")
+    table.add_column("Ad Account ID", style="cyan")
+    table.add_column("Ad Account")
     table.add_column("Role")
     table.add_column("Currency")
     table.add_column("Payment Model")
@@ -44,10 +45,10 @@ def list_acls():
         currency = acl.get("currency", "-")
         payment_model = acl.get("paymentModel", "-")
 
-        table.add_row(org_id, org_name, role_names, currency, payment_model)
+        table.add_row(org_id, str(acl.get("adAccountId", "-")), org_name, role_names, currency, payment_model)
 
     console.print(table)
-    console.print(f"\n[dim]Total: {len(acls)} organizations[/dim]")
+    console.print(f"\n[dim]Total: {len(acls)} ad accounts[/dim]")
 
 
 @app.command("me")

@@ -327,18 +327,19 @@ class TestDeviceSizes:
     """Tests for get_app_preview_device_sizes endpoint."""
 
     def test_get_device_sizes_returns_list(self, mock_client):
-        """Test get_app_preview_device_sizes returns device records."""
-        mock_response = {
-            "data": [
-                {"deviceClass": "IPHONE", "displayName": "iPhone 15 Pro"},
-                {"deviceClass": "IPAD", "displayName": "iPad Pro 12.9"},
+        asset_id = "12345678-1234-1234-1234-123456789012"
+        locale = {"assetsByDevice": {"IPHONE": {"assets": [{"assetId": asset_id}]}}}
+        with (
+            patch.object(mock_client, "get_product_pages", return_value=[{"id": "page"}]),
+            patch.object(mock_client, "get_product_page_locales", return_value=[locale, locale]),
+            patch.object(mock_client, "_platform_request", return_value={
+                "result": {"assetDetails": {"width": 1080, "height": 1920}}
+            }) as request,
+        ):
+            assert mock_client.get_app_preview_device_sizes() == [
+                {"deviceClass": "IPHONE", "width": 1080, "height": 1920}
             ]
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            results = mock_client.get_app_preview_device_sizes()
-
-        assert len(results) == 2
+            request.assert_called_once_with("GET", f"/assets/{asset_id}")
 
     def test_get_device_sizes_handles_error(self, mock_client):
         """Test get_app_preview_device_sizes handles API errors gracefully."""
@@ -351,25 +352,26 @@ class TestDeviceSizes:
 class TestRequestSkipOrgContext:
     """Tests that _request correctly handles skip_org_context."""
 
-    def test_request_includes_org_header_by_default(self, mock_credentials):
-        """Test that _request includes X-AP-Context by default."""
+    def test_request_includes_ad_account_header_by_default(self, mock_credentials):
+        """Account-scoped v1 calls use the configured ad account, not the org ID."""
         import requests as req_lib
 
         mock_response = type("Response", (), {
             "status_code": 200,
-            "json": lambda self: {"data": {}},
+            "json": lambda self: {"result": {}},
+            "content": b"{}",
             "text": "",
         })()
 
         with patch.object(req_lib, "request", return_value=mock_response) as mock_http:
             with patch.object(SearchAdsClient, "_get_access_token", return_value="mock_token"):
-                client = SearchAdsClient(mock_credentials)
-                client._request("GET", "/campaigns")
+                client = SearchAdsClient(mock_credentials.model_copy(update={"ad_account_id": 42}))
+                client._platform_request("POST", "/campaigns/query", {})
 
         call_kwargs = mock_http.call_args
         headers = call_kwargs.kwargs.get("headers") or call_kwargs[1].get("headers")
         assert "X-AP-Context" in headers
-        assert headers["X-AP-Context"] == "orgId=123456"
+        assert headers["X-AP-Context"] == "adAccountId=42"
 
     def test_request_omits_org_header_when_skipped(self, mock_credentials):
         """Test that _request omits X-AP-Context when skip_org_context=True."""
@@ -377,7 +379,8 @@ class TestRequestSkipOrgContext:
 
         mock_response = type("Response", (), {
             "status_code": 200,
-            "json": lambda self: {"data": {}},
+            "json": lambda self: {"result": {}},
+            "content": b"{}",
             "text": "",
         })()
 

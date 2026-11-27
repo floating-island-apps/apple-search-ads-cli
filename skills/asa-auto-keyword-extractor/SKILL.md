@@ -332,7 +332,7 @@ After the user says execute/process/continue/下一步/一次性处理 for a pla
 - Never write by campaign/ad group name alone. Existing ad group writes require fixed `Campaign_ID` and `AdGroup_ID`; ad group creation requires fixed `Campaign_ID` and an AI-proposed `目标AdGroup`.
 - Before declaring a target ad group missing, pull the AI-selected campaign's ad groups and try normalized exact name matching.
 - Never create missing ad groups without an AI target assignment. Only create when the AI target assignment has one of the three fixed target `Campaign_ID` values and a proposed `目标AdGroup`, and the execution-mode re-fetch still finds no existing exact-name group.
-- When creating an ad group for this RMB account, send `defaultBidAmount.currency="RMB"` or use an API helper that is confirmed to preserve RMB. Do not use CLI helpers that hard-code USD for ad group creation.
+- Use the workspace's v1-backed `SearchAdsClient`. For ad group creation and exact keyword additions, pass `currency="RMB"` to `create_ad_group` and `add_keywords`. Use `update_ad_group` for status changes and `add_ad_group_negative_keywords` for the AI destination. Verify each write with fresh reads using the same client.
 - Never execute `复核不执行`; report it as skipped.
 - Never execute `已存在跳过`; report it as skipped because the target ad group already contains the same-text `EXACT` keyword.
 - Never add AI negative keywords until the target exact keyword add has been read-back verified.

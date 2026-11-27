@@ -14,6 +14,7 @@ def mock_credentials():
     """Create mock credentials for testing."""
     return Credentials(
         org_id=123456,
+        ad_account_id=234567,
         client_id="test_client",
         team_id="test_team",
         key_id="test_key",
@@ -40,208 +41,48 @@ def mock_client(mock_credentials, mock_app_config):
         return client
 
 
-class TestCreateCustomReport:
-    """Tests for create_custom_report."""
-
-    def test_create_custom_report_payload(self, mock_client):
-        """Test that create_custom_report sends correct payload."""
-        mock_response = {
-            "data": {
-                "id": "report-123",
-                "state": "QUEUED",
-                "name": "Test Report",
-                "startTime": "2024-01-01",
-                "endTime": "2024-01-30",
-                "granularity": "DAILY",
-            }
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            result = mock_client.create_custom_report(
-                name="Test Report",
-                start_time="2024-01-01",
-                end_time="2024-01-30",
-                granularity="DAILY",
-            )
-
-            # Verify the payload
-            call_args = mock_req.call_args
-            assert call_args[0][0] == "POST"
-            assert call_args[0][1] == "/custom-reports"
-            data = call_args.kwargs.get("data") or call_args[1].get("data")
-            assert data["name"] == "Test Report"
-            assert data["startTime"] == "2024-01-01"
-            assert data["endTime"] == "2024-01-30"
-            assert data["granularity"] == "DAILY"
-
-        assert result is not None
-        assert result["id"] == "report-123"
-        assert result["state"] == "QUEUED"
-
-    def test_create_custom_report_with_conditions(self, mock_client):
-        """Test creating a custom report with selector conditions."""
-        mock_response = {
-            "data": {"id": "report-456", "state": "QUEUED"}
-        }
-
-        conditions = [
-            {"field": "campaignId", "operator": "EQUALS", "values": ["123"]}
+class TestCustomReport:
+    @pytest.mark.parametrize(("granularity", "native"), [
+        ("DAILY", "DAILY"), ("WEEKLY", "WEEKLY_SUN_SAT"),
+    ])
+    def test_v1_query_paginates_and_saves_local_report(
+        self, mock_client, tmp_path, monkeypatch, granularity, native
+    ):
+        monkeypatch.setattr("asa_cli.api.CUSTOM_REPORTS_DIR", tmp_path)
+        first = {"searchTerm": "health", "countryOrRegion": "US", "rank": 1}
+        second = {"searchTerm": "fitness", "countryOrRegion": "US", "rank": 2}
+        responses = [
+            {"result": {"rows": [row]}, "pagination": {"totalCount": 2}} for row in (first, second)
         ]
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            result = mock_client.create_custom_report(
-                name="Filtered Report",
-                start_time="2024-01-01",
-                end_time="2024-01-30",
-                conditions=conditions,
+        with patch.object(mock_client, "_platform_request", side_effect=responses) as request:
+            report = mock_client.create_custom_report(
+                "Test", "2024-01-01", "2024-01-30", granularity=granularity,
+                conditions=[{"field": "searchTermText", "operator": "EQUALS", "values": ["health"]}],
             )
 
-            data = mock_req.call_args.kwargs.get("data") or mock_req.call_args[1].get("data")
-            assert "selector" in data
-            assert data["selector"]["conditions"] == conditions
+        assert report["state"] == "COMPLETED"
+        assert report["rows"] == [first, second]
+        assert report["rowCount"] == 2
+        assert mock_client.get_custom_report(report["id"]) == report
+        assert mock_client.get_all_custom_reports() == [report]
+        assert mock_client.get_custom_report("../path") is None
+        assert [item.args[1] for item in request.call_args_list] == [
+            "/insights/apps/impression-share/query", "/insights/apps/impression-share/query"
+        ]
+        body = request.call_args_list[0].args[2]
+        assert body["timeRange"]["granularity"] == native
+        assert body["filters"] == [
+            {"field": "promotedObjectId", "operator": "IN", "value": ["999999"]},
+            {"field": "searchTerm", "operator": "EQUALS", "value": "health"},
+            {"field": "countryOrRegion", "operator": "IN", "value": ["US"]},
+        ]
+        assert request.call_args_list[1].args[2]["pagination"]["offset"] == 1
 
-        assert result is not None
-
-    def test_create_custom_report_without_conditions(self, mock_client):
-        """Test creating a custom report without conditions has no selector."""
-        mock_response = {
-            "data": {"id": "report-789", "state": "QUEUED"}
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            mock_client.create_custom_report(
-                name="Simple Report",
-                start_time="2024-01-01",
-                end_time="2024-01-30",
-            )
-
-            data = mock_req.call_args.kwargs.get("data") or mock_req.call_args[1].get("data")
-            assert "selector" not in data
-
-    def test_create_custom_report_api_error(self, mock_client):
-        """Test handling of API error during report creation."""
-        with patch.object(mock_client, "_request", side_effect=Exception("Rate limited")):
-            result = mock_client.create_custom_report(
-                name="Test", start_time="2024-01-01", end_time="2024-01-30"
-            )
-
-        assert result is None
-
-
-class TestGetCustomReport:
-    """Tests for get_custom_report."""
-
-    def test_get_custom_report_queued(self, mock_client):
-        """Test getting a report in QUEUED state."""
-        mock_response = {
-            "data": {
-                "id": "report-123",
-                "state": "QUEUED",
-                "name": "Test Report",
-            }
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            result = mock_client.get_custom_report("report-123")
-
-        assert result is not None
-        assert result["state"] == "QUEUED"
-        assert "downloadUri" not in result
-
-    def test_get_custom_report_completed(self, mock_client):
-        """Test getting a report in COMPLETED state with downloadUri."""
-        mock_response = {
-            "data": {
-                "id": "report-123",
-                "state": "COMPLETED",
-                "name": "Test Report",
-                "downloadUri": "https://example.com/download/report-123.csv",
-            }
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            result = mock_client.get_custom_report("report-123")
-
-        assert result is not None
-        assert result["state"] == "COMPLETED"
-        assert result["downloadUri"] == "https://example.com/download/report-123.csv"
-
-    def test_get_custom_report_failed(self, mock_client):
-        """Test getting a report in FAILED state."""
-        mock_response = {
-            "data": {
-                "id": "report-123",
-                "state": "FAILED",
-            }
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            result = mock_client.get_custom_report("report-123")
-
-        assert result is not None
-        assert result["state"] == "FAILED"
-
-    def test_get_custom_report_api_error(self, mock_client):
-        """Test handling of API error when fetching report."""
-        with patch.object(mock_client, "_request", side_effect=Exception("Not found")):
-            result = mock_client.get_custom_report("nonexistent-id")
-
-        assert result is None
-
-    def test_get_custom_report_calls_correct_endpoint(self, mock_client):
-        """Test that get_custom_report uses the correct endpoint."""
-        mock_response = {"data": {"id": "rpt-42", "state": "QUEUED"}}
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            mock_client.get_custom_report("rpt-42")
-
-            mock_req.assert_called_once_with("GET", "/custom-reports/rpt-42")
-
-
-class TestGetAllCustomReports:
-    """Tests for get_all_custom_reports."""
-
-    def test_get_all_custom_reports(self, mock_client):
-        """Test listing all custom reports."""
-        mock_response = {
-            "data": [
-                {"id": "report-1", "state": "COMPLETED", "name": "Report 1"},
-                {"id": "report-2", "state": "QUEUED", "name": "Report 2"},
-            ]
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            results = mock_client.get_all_custom_reports()
-
-        assert len(results) == 2
-        assert results[0]["id"] == "report-1"
-
-    def test_get_all_custom_reports_empty(self, mock_client):
-        """Test listing custom reports when none exist."""
-        mock_response = {"data": []}
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            results = mock_client.get_all_custom_reports()
-
-        assert results == []
-
-    def test_get_all_custom_reports_limit_capped(self, mock_client):
-        """Test that limit is capped at 50."""
-        mock_response = {"data": []}
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            mock_client.get_all_custom_reports(limit=100)
-
-            call_args = mock_req.call_args
-            params = call_args.kwargs.get("params") or call_args[1].get("params")
-            assert params["limit"] == 50
-
-    def test_get_all_custom_reports_api_error(self, mock_client):
-        """Test handling of API error when listing reports."""
-        with patch.object(mock_client, "_request", side_effect=Exception("Server error")):
-            results = mock_client.get_all_custom_reports()
-
-        assert results == []
+    def test_failed_request_does_not_save_report(self, mock_client, tmp_path, monkeypatch):
+        monkeypatch.setattr("asa_cli.api.CUSTOM_REPORTS_DIR", tmp_path)
+        with patch.object(mock_client, "_platform_request", side_effect=ConnectionError("HTTP 429")):
+            assert mock_client.create_custom_report("Test", "2024-01-01", "2024-01-30") is None
+        assert mock_client.get_all_custom_reports() == []
 
 
 class TestGetAdReport:
@@ -522,18 +363,6 @@ class TestSearchTermsAdGroupReport:
 class TestEdgeCases:
     """Edge case tests."""
 
-    def test_rate_limit_error_on_custom_report(self, mock_client):
-        """Test that rate limit errors are handled gracefully."""
-        with patch.object(
-            mock_client, "_request",
-            side_effect=Exception("API error 429: Too Many Requests"),
-        ):
-            result = mock_client.create_custom_report(
-                name="Test", start_time="2024-01-01", end_time="2024-01-30"
-            )
-
-        assert result is None
-
     def test_empty_results_in_all_report_types(self, mock_client):
         """Test that all report types handle empty results gracefully."""
         empty_response = {"data": {"reportingDataResponse": {"row": []}}}
@@ -542,23 +371,6 @@ class TestEdgeCases:
             assert mock_client.get_ad_report(1) == []
             assert mock_client.get_keyword_adgroup_report(1, 2) == []
             assert mock_client.get_search_terms_adgroup_report(1, 2) == []
-
-    def test_custom_report_never_completes(self, mock_client):
-        """Test that a report stuck in QUEUED state is handled."""
-        # This tests the API method -- the polling logic is in the CLI command,
-        # but the API method itself should return the intermediate state.
-        mock_response = {
-            "data": {
-                "id": "stuck-report",
-                "state": "RUNNING",
-            }
-        }
-
-        with patch.object(mock_client, "_request", return_value=mock_response):
-            result = mock_client.get_custom_report("stuck-report")
-
-        assert result is not None
-        assert result["state"] == "RUNNING"
 
     def test_get_ad_report_with_date_range(self, mock_client):
         """Test ad report with explicit date range."""
@@ -601,29 +413,3 @@ class TestEdgeCases:
             data = mock_req.call_args.kwargs.get("data") or mock_req.call_args[1].get("data")
             assert data["startTime"] == "2024-06-01"
             assert data["endTime"] == "2024-06-30"
-
-    def test_create_custom_report_weekly_granularity(self, mock_client):
-        """Test creating custom report with weekly granularity."""
-        mock_response = {"data": {"id": "weekly-123", "state": "QUEUED"}}
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            mock_client.create_custom_report(
-                name="Weekly Report",
-                start_time="2024-01-01",
-                end_time="2024-01-30",
-                granularity="WEEKLY",
-            )
-
-            data = mock_req.call_args.kwargs.get("data") or mock_req.call_args[1].get("data")
-            assert data["granularity"] == "WEEKLY"
-
-    def test_get_all_custom_reports_default_limit(self, mock_client):
-        """Test that default limit is 50."""
-        mock_response = {"data": []}
-
-        with patch.object(mock_client, "_request", return_value=mock_response) as mock_req:
-            mock_client.get_all_custom_reports()
-
-            params = mock_req.call_args.kwargs.get("params") or mock_req.call_args[1].get("params")
-            assert params["limit"] == 50
-            assert params["offset"] == 0

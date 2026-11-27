@@ -93,15 +93,15 @@ Apple's recommended 4-campaign structure.
     asa reports summary         - Performance summary across campaigns
     asa reports keywords        - Keyword performance report
     asa reports search-terms    - Discover new keywords and negatives
-    asa reports custom          - Create async custom report
+    asa reports custom          - Query and save an impression-share report
     asa reports custom-list     - List custom reports
-    asa reports custom-get      - Get/download custom report
+    asa reports custom-get      - Show saved report details
     asa reports ads             - Ad-level performance report
     asa reports bid-recommendations - Keyword bid recommendations
 
   [bold cyan]Budget:[/bold cyan]
-    asa budget list             - List budget orders
-    asa budget get [ID]         - Get budget order details
+    asa budget list             - List shared budgets
+    asa budget get [ID]         - Get shared budget details
     asa budget status           - Campaign budget health overview
     asa budget create           - Create a budget order
 
@@ -184,7 +184,7 @@ Apple's recommended 4-campaign structure.
     https://ads.apple.com/app-store/best-practices/campaign-structure
 
   API Documentation:
-    https://developer.apple.com/documentation/apple_ads
+    https://developer.apple.com/documentation/apple-ads-platform-api
 
   GitHub:
     https://github.com/cameronehrlich/apple-search-ads-cli

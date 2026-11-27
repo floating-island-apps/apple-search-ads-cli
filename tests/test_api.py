@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from asa_cli.api import SearchAdsClient
 from asa_cli.config import AppConfig, Credentials, MatchType
@@ -13,6 +14,7 @@ def mock_credentials():
     """Create mock credentials for testing."""
     return Credentials(
         org_id=123456,
+        ad_account_id=234567,
         client_id="test_client",
         team_id="test_team",
         key_id="test_key",
@@ -37,6 +39,74 @@ def mock_client(mock_credentials, mock_app_config):
     with patch.object(SearchAdsClient, "_get_access_token", return_value="mock_token"):
         client = SearchAdsClient(mock_credentials, app_config=mock_app_config)
         return client
+
+
+class TestRequestReliability:
+    """Tests for bounded and safe handling of transient network failures."""
+
+    def test_request_passes_bounded_connect_and_read_timeout(self, mock_client):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"result": []}
+
+        with (
+            patch.object(mock_client, "_get_access_token", return_value="mock_token"),
+            patch("asa_cli.api.requests.request", return_value=response) as request,
+        ):
+            mock_client._platform_request("POST", "/campaigns/query", {})
+
+        assert request.call_args.kwargs["timeout"] == (15.0, 60.0)
+
+    @pytest.mark.parametrize(
+        ("method", "endpoint"),
+        [
+            ("GET", "/keywords/1"),
+            ("POST", "/keywords/query"),
+            ("POST", "/reports/apps/keywords/query"),
+        ],
+    )
+    def test_request_retries_transient_failures_for_read_operations(
+        self, mock_client, method, endpoint
+    ):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"result": []}
+
+        with (
+            patch.object(mock_client, "_get_access_token", return_value="mock_token"),
+            patch(
+                "asa_cli.api.requests.request",
+                side_effect=[requests.Timeout("proxy timeout"), response],
+            ) as request,
+            patch("asa_cli.api.time.sleep"),
+        ):
+            result = mock_client._platform_request(method, endpoint)
+
+        assert result == {"result": []}
+        assert request.call_count == 2
+
+    def test_request_does_not_retry_transient_failures_for_writes(self, mock_client):
+        with (
+            patch.object(mock_client, "_get_access_token", return_value="mock_token"),
+            patch(
+                "asa_cli.api.requests.request",
+                side_effect=requests.Timeout("write timeout"),
+            ) as request,
+        ):
+            with pytest.raises(ConnectionError, match="transient network failure"):
+                mock_client._platform_request("PUT", "/campaigns/1", data={"name": "new"})
+
+        assert request.call_count == 1
+
+    def test_access_token_request_uses_bounded_timeout(self, mock_client):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"access_token": "token", "expires_in": 3600}
+
+        with (
+            patch.object(mock_client, "_create_client_secret", return_value="secret"),
+            patch("asa_cli.api.requests.post", return_value=response) as post,
+        ):
+            mock_client._get_access_token()
+
+        assert post.call_args.kwargs["timeout"] == (15.0, 60.0)
 
 
 class TestPagination:

@@ -18,7 +18,7 @@ This skill enables you to:
 - Search/find keywords across all ad groups
 - Promote winning keywords from Discovery to exact match campaigns
 - Generate performance reports (campaign, keyword, ad group, search term, impression share, ad-level)
-- Create and manage async custom reports for large date ranges
+- Query impression share and save the results locally
 - View bid recommendations from Apple's keyword insights
 - Manage budget orders and monitor campaign budget health
 - Search and set geo targeting (countries, regions, cities)
@@ -160,8 +160,8 @@ asa config test
 | `asa reports search-terms` | All search terms |
 | `asa reports search-terms --winners` | Terms to promote (good CPA) |
 | `asa reports search-terms --negatives` | Terms to block (spend, no installs) |
-| `asa reports custom --days 90` | Create async custom report |
-| `asa reports custom --days 90 --granularity WEEKLY` | Custom report with weekly granularity |
+| `asa reports custom --days 30` | Query impression share and save JSON |
+| `asa reports custom --days 30 --granularity WEEKLY` | Custom report with weekly granularity |
 | `asa reports custom-list` | List all custom reports (pending/completed) |
 | `asa reports custom-get <ID>` | Get or download a custom report by ID |
 | `asa reports ads` | Ad-level performance report |
@@ -174,7 +174,7 @@ asa config test
 | `asa budget list` | List all budget orders |
 | `asa budget get <ID>` | Get budget order details |
 | `asa budget status` | Campaign budget health overview (color-coded) |
-| `asa budget create` | Create a new budget order |
+| `asa budget create --buyer-name NAME --email EMAIL --billing-email EMAIL` | Create a shared budget |
 
 ### Geo Targeting Commands
 
@@ -382,7 +382,7 @@ auto clicker, signal app, testflight, crypto trading, forex trading, stock tradi
 
 ## API Coverage
 
-Full Apple Search Ads Campaign Management API v5 coverage — 72 API methods across 15 categories:
+All Apple Ads calls use the Apple Ads Platform API v1.
 
 | Category | Operations |
 |----------|------------|
@@ -392,7 +392,7 @@ Full Apple Search Ads Campaign Management API v5 coverage — 72 API methods acr
 | **Campaign Negatives** | list, find, add, update, delete |
 | **Ad Group Negatives** | list, find, add, update, delete |
 | **Reports** | campaign, keyword, ad group, search terms, impression share |
-| **Custom Reports** | create (async), get, list |
+| **Impression Share Reports** | query, save, get, list |
 | **Ad-Level Reports** | campaign ads, keyword by ad group, search terms by ad group |
 | **Budget Orders** | list, get, create |
 | **Geo Targeting** | search locations, get geo data, get/set campaign targeting |
@@ -408,7 +408,7 @@ Full Apple Search Ads Campaign Management API v5 coverage — 72 API methods acr
 
 **Bulk Operations**: The CLI uses Apple's bulk API endpoints for keyword operations (enable, pause, delete, update bid, bulk bid updates). More efficient than individual requests.
 
-**Custom Reports**: Async reports support up to 90-day date ranges. The CLI automatically polls for completion (10s intervals, 5 min timeout) with a spinner.
+**Impression Share Reports**: Daily requests cover up to 30 complete UTC days. Reports are saved locally by ad account. Use `asa reports custom-get <ID>` for the JSON path.
 
 **Bid Recommendations**: Extracted from the `insights.bidRecommendation.suggestedBidAmount` field in keyword reports. Color-coded: green (at/above), yellow (slightly below), red (significantly below).
 
@@ -425,4 +425,4 @@ Full Apple Search Ads Campaign Management API v5 coverage — 72 API methods acr
 ## Documentation
 
 - **Apple Best Practices**: https://ads.apple.com/app-store/best-practices/campaign-structure
-- **Apple API Docs**: https://developer.apple.com/documentation/apple_ads
+- **Apple API Docs**: https://developer.apple.com/documentation/apple-ads-platform-api

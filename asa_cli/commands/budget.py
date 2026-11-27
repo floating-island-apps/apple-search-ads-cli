@@ -49,7 +49,7 @@ def list_budget_orders():
     table.add_column("Status")
 
     for bo in budget_orders:
-        budget = bo.get("budget", {})
+        budget = (bo.get("budget") or {})
         amount = budget.get("amount", "?")
         currency = budget.get("currency", "USD")
         status = bo.get("status", "UNKNOWN")
@@ -89,7 +89,7 @@ def get_budget_order(
         console.print(f"[red]Budget order {budget_order_id} not found.[/red]")
         raise typer.Exit(1)
 
-    budget = bo.get("budget", {})
+    budget = (bo.get("budget") or {})
     amount = budget.get("amount", "?")
     currency = budget.get("currency", "USD")
 
@@ -199,11 +199,13 @@ def budget_status():
 @app.command("create")
 def create_budget_order(
     name: str = typer.Option(..., "--name", "-n", help="Budget order name"),
-    budget: float = typer.Option(..., "--budget", "-b", help="Budget amount (USD)"),
+    budget: float = typer.Option(..., "--budget", "-b", help="Budget amount in the account currency"),
     start_date: str = typer.Option(..., "--start", "-s", help="Start date (YYYY-MM-DD)"),
     end_date: str = typer.Option(..., "--end", "-e", help="End date (YYYY-MM-DD)"),
     client_name: Optional[str] = typer.Option(None, "--client-name", help="Client name"),
-    primary_buyer_email: Optional[str] = typer.Option(None, "--email", help="Primary buyer email"),
+    primary_buyer_email: str = typer.Option(..., "--email", help="Primary buyer email"),
+    primary_buyer_name: str = typer.Option(..., "--buyer-name", help="Primary buyer name"),
+    billing_email: str = typer.Option(..., "--billing-email", help="Billing email"),
 ):
     """Create a new budget order."""
     credentials = load_credentials()
@@ -213,14 +215,17 @@ def create_budget_order(
 
     client = SearchAdsClient(credentials)
 
-    kwargs = {}
+    kwargs = {
+        "primaryBuyerEmail": primary_buyer_email,
+        "primaryBuyerName": primary_buyer_name,
+        "billingEmail": billing_email,
+    }
     if client_name:
         kwargs["clientName"] = client_name
-    if primary_buyer_email:
-        kwargs["primaryBuyerEmail"] = primary_buyer_email
 
     console.print(f"\nCreating budget order: [cyan]{name}[/cyan]")
-    console.print(f"  Budget:     [cyan]${budget:,.2f}[/cyan]")
+    currency = client.account_currency
+    console.print(f"  Budget:     [cyan]{budget:,.2f} {currency}[/cyan]")
     console.print(f"  Start Date: [cyan]{start_date}[/cyan]")
     console.print(f"  End Date:   [cyan]{end_date}[/cyan]")
 
@@ -230,6 +235,7 @@ def create_budget_order(
             budget=budget,
             start_date=start_date,
             end_date=end_date,
+            currency=currency,
             **kwargs,
         )
 

@@ -1,5 +1,7 @@
 """Configuration commands."""
 
+import os
+
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -97,6 +99,8 @@ def show_config():
         table.add_column("Value")
 
         table.add_row("Org ID", str(credentials.org_id))
+        account = os.environ.get("ASA_AD_ACCOUNT_ID") or credentials.ad_account_id
+        table.add_row("Ad Account ID", str(account) if account else "Discovered from Apple ACLs")
         table.add_row("Client ID", credentials.client_id[:30] + "...")
         table.add_row("Team ID", credentials.team_id)
         table.add_row("Key ID", credentials.key_id)

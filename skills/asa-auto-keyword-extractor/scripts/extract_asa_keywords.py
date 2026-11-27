@@ -17,7 +17,7 @@ import sys
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -158,7 +158,7 @@ def to_float(value: Any) -> float | None:
 def money_amount(value: Any) -> float | None:
     if isinstance(value, dict):
         return to_float(value.get("amount"))
-    return None
+    return to_float(value)
 
 
 def percentile(values: list[float], percent: float) -> float | None:
@@ -665,8 +665,8 @@ def fetch_api_context(
 
     # Fetch reports for target ad groups; this is read-only and gives Apple Rec when available.
     report_by_key: dict[tuple[int, int, str], dict[str, Any]] = {}
-    start = datetime.now() - timedelta(days=report_days)
-    end = datetime.now()
+    end = datetime.now(timezone.utc) - timedelta(days=1)
+    start = end - timedelta(days=report_days - 1)
     for campaign_id, adgroup_id in target_pairs:
         for row in client.get_keyword_adgroup_report(campaign_id, adgroup_id, start, end):
             meta = row.get("metadata") or {}
@@ -681,8 +681,8 @@ def fetch_dynamic_cpi_thresholds(
     client: Any,
     report_days: int,
 ) -> tuple[tuple[float, float, float, float], str, int]:
-    start = datetime.now() - timedelta(days=report_days)
-    end = datetime.now()
+    end = datetime.now(timezone.utc) - timedelta(days=1)
+    start = end - timedelta(days=report_days - 1)
     cpi_values: list[float] = []
     source_parts: list[str] = []
     for label, campaign_id in CPI_BENCHMARK_CAMPAIGNS:

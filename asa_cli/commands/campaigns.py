@@ -125,7 +125,7 @@ def list_campaigns(
 
         ctype_str = ctype.value if ctype else "-"
         status = campaign.get("displayStatus", campaign.get("status", "UNKNOWN"))
-        daily_budget = campaign.get("dailyBudgetAmount", {})
+        daily_budget = (campaign.get("dailyBudgetAmount") or {})
         budget_str = f"${daily_budget.get('amount', '?')} {daily_budget.get('currency', '')}"
 
         # Lifetime budget — flag campaigns that silently stopped serving
@@ -175,8 +175,8 @@ def list_campaigns(
 @app.command("setup")
 def setup_campaigns(
     countries: str = typer.Option("US", "--countries", "-c", help="Comma-separated country codes"),
-    budget: float = typer.Option(50.0, "--budget", "-b", help="Daily budget per campaign (USD)"),
-    bid: float = typer.Option(1.50, "--bid", help="Default keyword bid (USD)"),
+    budget: float = typer.Option(50.0, "--budget", "-b", help="Daily budget per campaign in the account currency"),
+    bid: float = typer.Option(1.50, "--bid", help="Default keyword bid in the account currency"),
     dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Preview without creating"),
 ):
     """Set up the 4-campaign structure (Brand, Category, Competitor, Discovery)."""
@@ -199,8 +199,8 @@ def setup_campaigns(
     console.print(Panel("[bold]Campaign Structure Setup[/bold]", expand=False))
     console.print(f"\nApp: [cyan]{app_config.app_name}[/cyan] (ID: {app_config.app_id})")
     console.print(f"Countries: [cyan]{', '.join(country_list)}[/cyan]")
-    console.print(f"Daily Budget: [cyan]${budget}[/cyan] per campaign")
-    console.print(f"Default Bid: [cyan]${bid}[/cyan]\n")
+    console.print(f"Daily Budget: [cyan]{budget}[/cyan] per campaign")
+    console.print(f"Default Bid: [cyan]{bid}[/cyan]\n")
 
     table = Table(title="Campaigns to Create", show_header=True)
     table.add_column("Type")
@@ -211,7 +211,7 @@ def setup_campaigns(
     for ctype, config in CAMPAIGN_STRUCTURE.items():
         campaign_name = get_campaign_name(ctype, app_name=app_name)
         ad_groups = ", ".join([ag.name for ag in config.ad_groups])
-        table.add_row(ctype.value.upper(), campaign_name, ad_groups, f"${budget}/day")
+        table.add_row(ctype.value.upper(), campaign_name, ad_groups, f"{budget}/day")
 
     console.print(table)
 
@@ -224,6 +224,8 @@ def setup_campaigns(
         return
 
     client = SearchAdsClient(credentials)
+
+    currency = client.account_currency
 
     # Check for existing campaigns with same type
     with console.status("[bold blue]Checking for existing campaigns..."):
@@ -241,9 +243,9 @@ def setup_campaigns(
         with console.status(f"[bold blue]Creating {ctype.value} campaign..."):
             campaign = client.create_campaign(
                 name=campaign_name,
-                budget=budget * 30,  # Monthly budget
                 daily_budget=budget,
                 countries=country_list,
+                currency=currency,
             )
 
         if not campaign:
@@ -261,6 +263,7 @@ def setup_campaigns(
                     name=ag_config.name,
                     default_bid=bid,
                     search_match_enabled=ag_config.search_match_enabled,
+                    currency=currency,
                 )
 
             if ad_group:
@@ -453,7 +456,7 @@ def enable_campaign(
 @app.command("create")
 def create_campaign(
     name: str = typer.Argument(..., help="Campaign name"),
-    budget: float = typer.Option(50.0, "--budget", "-b", help="Daily budget (USD)"),
+    budget: float = typer.Option(50.0, "--budget", "-b", help="Daily budget in the account currency"),
     countries: str = typer.Option("US", "--countries", "-c", help="Comma-separated country codes"),
     status: str = typer.Option("ENABLED", "--status", "-s", help="Initial status (ENABLED or PAUSED)"),
 ):
@@ -478,17 +481,18 @@ def create_campaign(
     client = SearchAdsClient(credentials)
 
     console.print(f"\nCreating campaign: [cyan]{name}[/cyan]")
-    console.print(f"  Daily Budget: [cyan]${budget}[/cyan]")
+    currency = client.account_currency
+    console.print(f"  Daily Budget: [cyan]{budget} {currency}[/cyan]")
     console.print(f"  Countries: [cyan]{', '.join(country_list)}[/cyan]")
     console.print(f"  Status: [cyan]{status_upper}[/cyan]")
 
     with console.status("[bold blue]Creating campaign..."):
         campaign = client.create_campaign(
             name=name,
-            budget=budget * 30,  # Monthly budget estimate
             daily_budget=budget,
             countries=country_list,
             status=status_upper,
+            currency=currency,
         )
 
     if campaign:
@@ -504,29 +508,29 @@ def create_campaign(
 def update_campaign(
     campaign_id: int = typer.Argument(..., help="Campaign ID to update"),
     name: Optional[str] = typer.Option(None, "--name", "-n", help="New campaign name"),
-    budget: Optional[float] = typer.Option(None, "--budget", "-b", help="New daily budget (USD)"),
+    budget: Optional[float] = typer.Option(None, "--budget", "-b", help="New daily budget in the account currency"),
     lifetime_budget: Optional[float] = typer.Option(
         None, "--lifetime-budget", "-L",
-        help="New lifetime budget (USD). NOTE: Apple is discontinuing lifetime budgets on 2026-06-16; prefer --clear-lifetime.",
+        help="Retired by Apple. Set a daily budget with --budget.",
     ),
     clear_lifetime: bool = typer.Option(
         False, "--clear-lifetime",
-        help="Remove the lifetime budget cap on the campaign (sets budgetAmount=null). Use this to unblock campaigns that silently stopped serving after hitting their lifetime cap.",
+        help="Retired by Apple. Campaigns use daily budgets.",
     ),
     status: Optional[str] = typer.Option(None, "--status", "-s", help="New status (ENABLED or PAUSED)"),
 ):
-    """Update a campaign's name, budget, lifetime budget, or status."""
+    """Update a campaign's name, daily budget, or status."""
     credentials = load_credentials()
     if not credentials:
         console.print("[red]No credentials configured. Run 'asa config setup' first.[/red]")
         raise typer.Exit(1)
 
     if not any([name, budget, lifetime_budget, clear_lifetime, status]):
-        console.print("[red]No updates provided. Use --name, --budget, --lifetime-budget, --clear-lifetime, or --status.[/red]")
+        console.print("[red]No updates provided. Use --name, --budget, or --status.[/red]")
         raise typer.Exit(1)
 
-    if lifetime_budget is not None and clear_lifetime:
-        console.print("[red]Use either --lifetime-budget or --clear-lifetime, not both.[/red]")
+    if lifetime_budget is not None or clear_lifetime:
+        console.print("[red]Apple Ads Platform API requires daily budgets. Use --budget.[/red]")
         raise typer.Exit(1)
 
     client = SearchAdsClient(credentials)
@@ -545,21 +549,10 @@ def update_campaign(
         changes.append(f"Name: {campaign.get('name')} -> {name}")
 
     if budget:
-        updates["dailyBudgetAmount"] = {"amount": str(budget), "currency": "USD"}
-        old_budget = campaign.get("dailyBudgetAmount", {}).get("amount", "?")
-        changes.append(f"Daily Budget: ${old_budget} -> ${budget}")
-
-    if clear_lifetime:
-        updates["budgetAmount"] = None
-        old = campaign.get("budgetAmount") or {}
-        old_amt = old.get("amount") if isinstance(old, dict) else None
-        changes.append(f"Lifetime Budget: ${old_amt or '-'} -> cleared")
-
-    if lifetime_budget is not None:
-        updates["budgetAmount"] = {"amount": str(lifetime_budget), "currency": "USD"}
-        old = campaign.get("budgetAmount") or {}
-        old_amt = old.get("amount") if isinstance(old, dict) else "-"
-        changes.append(f"Lifetime Budget: ${old_amt} -> ${lifetime_budget}")
+        current = campaign.get("dailyBudgetAmount") or {}
+        currency = current.get("currency") or client.account_currency
+        updates["dailyBudgetAmount"] = {"amount": str(budget), "currency": currency}
+        changes.append(f"Daily Budget: {current.get('amount', '?')} → {budget} {currency}")
 
     if status:
         status_upper = status.upper()

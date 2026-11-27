@@ -1,20 +1,35 @@
-"""Direct API client for Apple Search Ads using JWT OAuth authentication."""
+"""Apple Ads Platform API v1 client using JWT OAuth authentication."""
 
+from __future__ import annotations
+
+import json
+import os
+import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
+from uuid import UUID, uuid4
 
 import jwt
 import requests
 from rich.console import Console
 
-from .config import AppConfig, Credentials, MatchType, get_current_app_config, load_credentials
+from .config import CONFIG_DIR, AppConfig, Credentials, MatchType, get_current_app_config, load_credentials
+from .platform import BASE_URL as API_BASE_URL, PlatformAPI, filter_by
 
 console = Console()
 
 # Apple OAuth endpoints
 TOKEN_URL = "https://appleid.apple.com/auth/oauth2/token"
-API_BASE_URL = "https://api.searchads.apple.com/api/v5"
+DEFAULT_REQUEST_TIMEOUT_SECONDS = (15.0, 60.0)
+CUSTOM_REPORTS_DIR = CONFIG_DIR / "reports"
+
+
+def report_window(days: int, end: Optional[datetime] = None) -> tuple[datetime, datetime]:
+    """Return an inclusive range ending on the last complete UTC day by default."""
+    end = end or datetime.now(timezone.utc) - timedelta(days=1)
+    return end - timedelta(days=max(days, 1) - 1), end
 
 
 class SearchAdsClient:
@@ -31,6 +46,9 @@ class SearchAdsClient:
         self.app_config = app_config or get_current_app_config()
         self._access_token: Optional[str] = None
         self._token_expiry: Optional[float] = None
+        self._ad_account_id: Optional[int] = None
+        self._account_currency: Optional[str] = None
+        self.platform = PlatformAPI(self._platform_request, lambda: self.ad_account_id)
 
     def _create_client_secret(self) -> str:
         """Create a JWT client secret for Apple OAuth.
@@ -81,7 +99,11 @@ class SearchAdsClient:
             "scope": "searchadsorg",
         }
 
-        response = requests.post(TOKEN_URL, data=data)
+        response = requests.post(
+            TOKEN_URL,
+            data=data,
+            timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        )
 
         if response.status_code != 200:
             raise ConnectionError(
@@ -95,71 +117,94 @@ class SearchAdsClient:
 
         return self._access_token
 
+    @property
+    def ad_account_id(self) -> int:
+        """Resolve the v1 account from configuration or positively matched ACLs."""
+        if self.credentials is None:
+            raise ValueError("No credentials configured.")
+        if self._ad_account_id is None:
+            selected = os.environ.get("ASA_AD_ACCOUNT_ID") or self.credentials.ad_account_id
+            if selected:
+                self._ad_account_id = int(selected)
+                if self._ad_account_id <= 0:
+                    self._ad_account_id = None
+                    raise ValueError("ASA_AD_ACCOUNT_ID must be a positive integer")
+            else:
+                acl = self._platform_request("GET", "/acls", scope=None)
+                matches = {
+                    account["id"] for entry in (acl.get("result") or {}).get("acls", [])
+                    if (account := entry.get("adAccount"))
+                    and account.get("orgId") == self.org_id and account.get("id")
+                }
+                if self.org_id in matches:
+                    self._ad_account_id = self.org_id
+                elif len(matches) == 1:
+                    self._ad_account_id = matches.pop()
+                else:
+                    raise ValueError(
+                        "Select an Apple Ads ad account from 'asa acl list' and set ASA_AD_ACCOUNT_ID."
+                    )
+        return self._ad_account_id
+
+    @property
+    def account_currency(self) -> str:
+        """Read the billing currency of the selected ad account."""
+        if self._account_currency is None:
+            response = self._platform_request("GET", f"/ad-accounts/{self.ad_account_id}")
+            currency = (response.get("result") or {}).get("currency")
+            if not currency:
+                raise ValueError("The selected Apple Ads account did not return a billing currency")
+            self._account_currency = currency
+        return self._account_currency
+
     def _request(
-        self,
-        method: str,
-        endpoint: str,
-        data: Optional[dict] = None,
-        params: Optional[dict] = None,
-        _retry_count: int = 0,
-        skip_org_context: bool = False,
+        self, method: str, endpoint: str, data=None, params=None, skip_org_context: bool = False
     ) -> dict[str, Any]:
-        """Make an authenticated API request with automatic retry on auth failure.
+        return self.platform.request(method, endpoint, data, params)
 
-        Args:
-            method: HTTP method (GET, POST, PUT, DELETE)
-            endpoint: API endpoint path
-            data: Request body data
-            params: Query parameters
-            _retry_count: Internal retry counter (do not set manually)
-            skip_org_context: If True, omit the X-AP-Context header (for /acls, /me)
-
-        Returns:
-            API response as dict
-
-        Raises:
-            ValueError: If credentials not configured
-            Exception: On API errors after retries exhausted
-        """
-        max_retries = 2
-
+    def _platform_request(self, method, endpoint, data=None, params=None, *, scope="account"):
+        """Send only v1 requests. Retry reads and explicitly rejected authentication."""
         if self.credentials is None:
             raise ValueError("No credentials configured. Run 'asa config setup' first.")
-
-        url = f"{API_BASE_URL}{endpoint}"
-        headers = {
-            "Authorization": f"Bearer {self._get_access_token()}",
-            "Content-Type": "application/json",
-        }
-        if not skip_org_context:
-            headers["X-AP-Context"] = f"orgId={self.credentials.org_id}"
-
-        response = requests.request(
-            method=method,
-            url=url,
-            headers=headers,
-            json=data,
-            params=params,
-        )
-
-        # Handle auth failures with retry
-        if response.status_code == 401 and _retry_count < max_retries:
-            console.print(f"[yellow]Auth token expired, refreshing... (attempt {_retry_count + 1}/{max_retries})[/yellow]")
-            # Clear cached token to force refresh
-            self._access_token = None
-            self._token_expiry = None
-            # Retry the request
-            return self._request(method, endpoint, data, params, _retry_count + 1, skip_org_context)
-
-        if response.status_code >= 400:
-            error_msg = f"API error {response.status_code}: {response.text}"
-            console.print(f"[red]{error_msg}[/red]")
-            raise Exception(error_msg)
-
-        if response.status_code == 204:  # No content
-            return {}
-
-        return response.json()
+        context = None
+        if scope == "account":
+            context = f"adAccountId={self.ad_account_id}"
+        elif scope == "org":
+            context = f"orgId={self.org_id}"
+        retryable = method == "GET" or endpoint.endswith("/query") or endpoint == "/search/geo"
+        for attempt in range(3):
+            try:
+                headers = {"Authorization": f"Bearer {self._get_access_token()}",
+                           "Content-Type": "application/json"}
+                if context:
+                    headers["X-AP-Context"] = context
+                response = requests.request(
+                    method=method, url=f"{API_BASE_URL}{endpoint}", headers=headers,
+                    json=data, params=params, timeout=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+                    allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                if retryable and attempt < 2:
+                    time.sleep(attempt + 1)
+                    continue
+                raise ConnectionError(
+                    f"API transient network failure for {method} {endpoint}: {type(exc).__name__}"
+                ) from exc
+            if response.status_code == 401 and attempt < 2:
+                self._access_token = None
+                self._token_expiry = None
+                continue
+            if retryable and response.status_code in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(attempt + 1)
+                continue
+            if not 200 <= response.status_code < 300:
+                raise ConnectionError(f"API error {response.status_code} for {method} {endpoint}: {response.text}")
+            if response.status_code == 204 or response.content == b"":
+                return {}
+            result = response.json()
+            if result.get("error") and result.get("result") is None:
+                raise ConnectionError(f"Apple Ads error for {method} {endpoint}: {result['error']}")
+            return result
 
     def _get_all_paginated(
         self, endpoint: str, params: Optional[dict] = None, limit: int = 1000
@@ -191,10 +236,12 @@ class SearchAdsClient:
             all_results.extend(data)
 
             pagination = response.get("pagination", {})
-            total = pagination.get("totalResults", 0)
+            total = pagination.get("totalResults")
             fetched = offset + len(data)
 
-            if fetched >= total or len(data) == 0:
+            if not data or (total is not None and fetched >= total) or (
+                total is None and len(data) < limit
+            ):
                 break
 
             offset = fetched
@@ -239,33 +286,27 @@ class SearchAdsClient:
         supply_sources: Optional[list[str]] = None,
         ad_channel_type: str = "SEARCH",
         billing_event: str = "TAPS",
+        currency: str = "USD",
     ) -> Optional[dict[str, Any]]:
-        """Create a new campaign.
-
-        ``budget`` is the lifetime / total budget. Apple is discontinuing
-        lifetime budgets on 2026-06-16, so prefer leaving ``budget`` unset
-        and relying on ``daily_budget`` alone. After 2026-06-16 Apple will
-        reject campaigns with only a lifetime budget.
-        """
+        """Create an App Store campaign with a daily budget."""
         if self.app_config is None:
             raise ValueError("No app config. Run 'asa config setup' first.")
-        if daily_budget is None and budget is None:
-            raise ValueError("Either daily_budget or budget (lifetime) must be provided.")
+        if daily_budget is None:
+            raise ValueError("Apple Ads v1 requires a daily budget.")
+        if budget is not None:
+            raise ValueError("Apple Ads v1 no longer accepts campaign lifetime budgets.")
 
         try:
             campaign_data: dict[str, Any] = {
                 "name": name,
                 "adamId": self.app_config.app_id,
-                "dailyBudgetAmount": {"amount": str(daily_budget or budget), "currency": "USD"},
+                "dailyBudgetAmount": {"amount": str(daily_budget), "currency": currency.upper()},
                 "countriesOrRegions": countries or ["US"],
                 "status": status,
                 "supplySources": supply_sources or ["APPSTORE_SEARCH_RESULTS"],
                 "adChannelType": ad_channel_type,
                 "billingEvent": billing_event,
             }
-            if budget is not None:
-                campaign_data["budgetAmount"] = {"amount": str(budget), "currency": "USD"}
-
             response = self._request("POST", "/campaigns", data=campaign_data)
             return response.get("data") if isinstance(response, dict) else None
         except Exception as e:
@@ -301,19 +342,16 @@ class SearchAdsClient:
             A dict summarising the created campaign, ad groups, keyword
             counts, and negative counts.
         """
-        from datetime import datetime, timezone, timedelta
-
         src = self._request("GET", f"/campaigns/{source_campaign_id}").get("data")
         if not src:
             console.print(f"[red]Source campaign {source_campaign_id} not found[/red]")
             return None
-        src_ags = self._request("GET", f"/campaigns/{source_campaign_id}/adgroups").get("data", []) or []
-        src_negs = self._request("GET", f"/campaigns/{source_campaign_id}/negativekeywords").get("data", []) or []
+        src_ags = self._get_all_paginated(f"/campaigns/{source_campaign_id}/adgroups")
+        src_negs = self._get_all_paginated(f"/campaigns/{source_campaign_id}/negativekeywords")
 
         new_payload: dict[str, Any] = {
             "name": new_name or f"{src['name']} v2",
             "adamId": src["adamId"],
-            "dailyBudgetAmount": src["dailyBudgetAmount"],
             "countriesOrRegions": src["countriesOrRegions"],
             "status": "ENABLED",
             "supplySources": src["supplySources"],
@@ -321,7 +359,17 @@ class SearchAdsClient:
             "billingEvent": src["billingEvent"],
         }
         if not drop_lifetime_budget and src.get("budgetAmount"):
-            new_payload["budgetAmount"] = src["budgetAmount"]
+            raise ValueError("Apple Ads v1 cannot copy a campaign lifetime budget")
+        if src.get("dailyBudgetAmount"):
+            new_payload["dailyBudgetAmount"] = src["dailyBudgetAmount"]
+        elif src.get("dailyBudget"):
+            new_payload["dailyBudget"] = src["dailyBudget"]
+        else:
+            raise ValueError("Apple Ads v1 requires a daily budget to clone a campaign")
+        if src.get("bidStrategy"):
+            new_payload["bidStrategy"] = src["bidStrategy"]
+        if src.get("targeting"):
+            new_payload["targeting"] = src["targeting"]
 
         new_camp = self._request("POST", "/campaigns", data=new_payload).get("data")
         if not new_camp:
@@ -329,16 +377,18 @@ class SearchAdsClient:
         new_id = new_camp["id"]
 
         # Ad groups + keywords
-        start = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.000")
+        start = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
         ag_reports = []
         for src_ag in src_ags:
             ag_payload = {
                 "name": src_ag["name"],
                 "startTime": start,
-                "defaultBidAmount": src_ag["defaultBidAmount"],
+                "defaultBidAmount": src_ag.get("defaultBidAmount"),
                 "automatedKeywordsOptIn": src_ag.get("automatedKeywordsOptIn", False),
-                "targetingDimensions": src_ag.get("targetingDimensions"),
-                "pricingModel": src_ag["pricingModel"],
+                "targeting": src_ag.get("targeting"),
+                "bidStrategy": src_ag.get("bidStrategy"),
+                "cpaCap": src_ag.get("cpaCap"),
+                "pricingModel": src_ag.get("pricingModel") or "CPT",
                 "status": "ENABLED",
             }
             ag_payload = {k: v for k, v in ag_payload.items() if v is not None}
@@ -346,10 +396,11 @@ class SearchAdsClient:
             if not new_ag:
                 continue
 
-            src_kws = self._request("GET", f"/campaigns/{source_campaign_id}/adgroups/{src_ag['id']}/targetingkeywords").get("data", []) or []
+            src_kws = self._get_all_paginated(f"/campaigns/{source_campaign_id}/adgroups/{src_ag['id']}/targetingkeywords")
             active_kws = [k for k in src_kws if k.get("status") == "ACTIVE"]
             kw_payload = [
-                {"text": k["text"], "matchType": k["matchType"], "bidAmount": k["bidAmount"]}
+                {"text": k["text"], "matchType": k["matchType"],
+                 **({"bidAmount": k["bidAmount"]} if k.get("bidAmount") else {})}
                 for k in active_kws
             ]
             if kw_payload:
@@ -373,8 +424,10 @@ class SearchAdsClient:
             neg_report["attempted"] = len(src_negs)
             neg_report["errors"] = (resp.get("error") or {}).get("errors") or []
 
-        if pause_source:
-            self.update_campaign(source_campaign_id, {"status": "PAUSED"})
+        complete = len(ag_reports) == len(src_ags) and all(
+            group["keywords_copied"] == group["keywords_attempted"] for group in ag_reports
+        ) and neg_report["copied"] == neg_report["attempted"]
+        source_paused = bool(pause_source and complete and self.pause_campaign(source_campaign_id))
 
         return {
             "source_id": source_campaign_id,
@@ -382,7 +435,7 @@ class SearchAdsClient:
             "new_name": new_camp["name"],
             "ad_groups": ag_reports,
             "negatives": neg_report,
-            "source_paused": pause_source,
+            "source_paused": source_paused,
         }
 
     def update_campaign(self, campaign_id: int, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -437,17 +490,16 @@ class SearchAdsClient:
         search_match_enabled: bool = False,
         status: str = "ENABLED",
         cpa_goal: Optional[float] = None,
+        currency: str = "USD",
     ) -> Optional[dict[str, Any]]:
         """Create an ad group in a campaign."""
         try:
             # startTime must be ISO 8601 format
-            from datetime import datetime, timezone
-
-            start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000")
+            start_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
             ad_group_data = {
                 "name": name,
-                "defaultBidAmount": {"amount": str(default_bid), "currency": "USD"},
+                "defaultBidAmount": {"amount": str(default_bid), "currency": currency.upper()},
                 "automatedKeywordsOptIn": search_match_enabled,
                 "pricingModel": "CPC",
                 "startTime": start_time,
@@ -466,7 +518,7 @@ class SearchAdsClient:
                 }
 
             if cpa_goal:
-                ad_group_data["cpaGoal"] = {"amount": str(cpa_goal), "currency": "USD"}
+                ad_group_data["cpaGoal"] = {"amount": str(cpa_goal), "currency": currency.upper()}
 
             response = self._request(
                 "POST", f"/campaigns/{campaign_id}/adgroups", data=ad_group_data
@@ -516,12 +568,26 @@ class SearchAdsClient:
             keywords = self._get_all_paginated(
                 f"/campaigns/{campaign_id}/adgroups/{ad_group_id}/targetingkeywords"
             )
-            if not include_deleted:
-                keywords = [kw for kw in keywords if not kw.get("deleted", False)]
-            return keywords
+            if include_deleted:
+                if not any(kw.get("deleted") for kw in keywords):
+                    keywords.extend(self._get_all_paginated(
+                        f"/campaigns/{campaign_id}/adgroups/{ad_group_id}/targetingkeywords",
+                        params={"deleted": True},
+                    ))
+                return keywords
+            return [kw for kw in keywords if not kw.get("deleted", False)]
         except Exception as e:
             console.print(f"[red]Error fetching keywords: {e}[/red]")
             return []
+
+    def active_exact_keywords(self, campaign_id: int, ad_group_id: int, requested: list[str]) -> list[str]:
+        """Read back active exact matches before excluding their discovery traffic."""
+        available = {
+            item["text"].strip().casefold()
+            for item in self.get_keywords(campaign_id, ad_group_id)
+            if item.get("status") == "ACTIVE" and item.get("matchType") == "EXACT" and item.get("text")
+        }
+        return [text for text in requested if text.strip().casefold() in available]
 
     def add_keywords(
         self,
@@ -530,6 +596,7 @@ class SearchAdsClient:
         keywords: list[str],
         match_type: MatchType,
         bid_amount: Optional[float] = None,
+        currency: str = "USD",
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Add targeting keywords to an ad group.
 
@@ -545,7 +612,7 @@ class SearchAdsClient:
             {
                 "text": kw.strip().lower(),
                 "matchType": match_type.value,
-                "bidAmount": {"amount": str(default_bid), "currency": "USD"},
+                "bidAmount": {"amount": str(default_bid), "currency": currency.upper()},
             }
             for kw in keywords
             if kw.strip()
@@ -672,12 +739,12 @@ class SearchAdsClient:
         keyword_id: int,
         bid_amount: float,
         currency: str = "USD",
-    ) -> Optional[dict[str, Any]]:
-        """Update bid amount for a keyword."""
+    ) -> Optional[list[dict[str, Any]]]:
+        """Update the bid for a keyword and return the updated record."""
         try:
             # Use bulk update endpoint with keyword object including ID
             update_data = [
-                {"id": keyword_id, "bidAmount": {"amount": str(bid_amount), "currency": currency}}
+                {"id": keyword_id, "bidAmount": {"amount": str(bid_amount), "currency": currency.upper()}}
             ]
             response = self._request(
                 "PUT",
@@ -988,11 +1055,11 @@ class SearchAdsClient:
     ) -> list[dict[str, Any]]:
         """Get campaign performance report.
 
-        Uses the org-level endpoint /reports/campaigns.
-        If campaign_id is provided, filters results to that campaign.
+        Reports are scoped to the configured ad account. Filter by campaign ID
+        locally because the campaign report doesn't accept a campaignId filter.
         """
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {
@@ -1010,7 +1077,6 @@ class SearchAdsClient:
             if granularity != "DAILY":
                 report_request["granularity"] = granularity
 
-            # Use org-level endpoint
             response = self._request("POST", "/reports/campaigns", data=report_request)
             rows = response.get("data", {}).get("reportingDataResponse", {}).get("row", [])
 
@@ -1030,8 +1096,8 @@ class SearchAdsClient:
         end_date: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
         """Get keyword performance report."""
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {
@@ -1063,8 +1129,8 @@ class SearchAdsClient:
         end_date: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
         """Get ad group performance report."""
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {
@@ -1101,8 +1167,8 @@ class SearchAdsClient:
         - returnRecordsWithNoMetrics=false
         - timeZone="ORTZ" (Organization Relative Time Zone)
         """
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {
@@ -1133,36 +1199,31 @@ class SearchAdsClient:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
-        """Get impression share (Share of Voice) report for keywords.
-
-        Includes metrics like searchTermImpressionShare which shows how often
-        your ads appeared compared to total available impressions.
-        """
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
-
-        try:
-            report_request = {
-                "startTime": start.strftime("%Y-%m-%d"),
-                "endTime": end.strftime("%Y-%m-%d"),
-                "selector": {
-                    "orderBy": [{"field": "impressions", "sortOrder": "DESCENDING"}],
-                    "pagination": {"offset": 0, "limit": 1000},
-                },
-                "timeZone": "UTC",
-                "returnRecordsWithNoMetrics": False,
-                "returnRowTotals": True,
-            }
-
-            response = self._request(
-                "POST",
-                f"/reports/campaigns/{campaign_id}/keywords",
-                data=report_request,
-            )
-            return response.get("data", {}).get("reportingDataResponse", {}).get("row", [])
-        except Exception as e:
-            console.print(f"[red]Error fetching impression share report: {e}[/red]")
+        """Get App Store impression-share ranges for a campaign's app and countries."""
+        campaign = self.get_campaign(campaign_id)
+        if not campaign or not campaign.get("adamId"):
             return []
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
+        filters = [filter_by("promotedObjectId", [str(campaign["adamId"])], "IN")]
+        if campaign.get("countriesOrRegions"):
+            filters.append(filter_by("countryOrRegion", campaign["countriesOrRegions"], "IN"))
+        return self._impression_share(filters, start.date().isoformat(), end.date().isoformat(), "DAILY")
+
+    def _impression_share(self, filters, start, end, granularity):
+        rows = []
+        while True:
+            response = self._platform_request("POST", "/insights/apps/impression-share/query", {
+                "filters": filters,
+                "timeRange": {"start": start, "end": end, "granularity": granularity},
+                "options": {"impressionShareReportType": "ALL_SLOTS"},
+                "pagination": {"offset": len(rows), "pageSize": 100},
+            })
+            page = (response.get("result") or {}).get("rows") or []
+            rows.extend(page)
+            total = (response.get("pagination") or {}).get("totalCount")
+            if not page or (total is not None and len(rows) >= total) or (total is None and len(page) < 100):
+                return rows
 
     def get_keyword_recommendations(
         self,
@@ -1171,21 +1232,26 @@ class SearchAdsClient:
         ad_group_id: int | None = None,
         keywords: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Get keyword recommendations with search popularity scores.
-
-        Note: Apple's keyword recommendation endpoints may not be available
-        in all API versions. The ASA web UI (searchads.apple.com) shows
-        recommendations and search popularity that aren't exposed via API.
-        """
-        # TODO: Apple's recommendation endpoints return 404 on API v5.
-        # The web dashboard at searchads.apple.com still shows recommendations.
-        # This may require a different API version or undocumented endpoint.
-        console.print(
-            "[yellow]Keyword recommendations are not available via the ASA API v5.[/yellow]\n"
-            "[yellow]Use the ASA web dashboard at searchads.apple.com for keyword suggestions[/yellow]\n"
-            "[yellow]and search popularity scores, or use a third-party ASO tool.[/yellow]"
-        )
-        return []
+        """Query keyword suggestions and their App Store popularity."""
+        filters = [
+            filter_by("promotedObjectId", [str(app_id)]),
+            filter_by("promotedObjectType", ["APPSTORE_APP"]),
+        ]
+        if keywords:
+            filters.append(filter_by("terms", keywords, "IN"))
+        if campaign_id:
+            countries = self.get_campaign_geo_targeting(campaign_id)
+            if countries:
+                filters.append(filter_by("countriesOrRegions", countries, "IN"))
+        try:
+            result = self._platform_request("POST", "/suggestions/keywords/query", {
+                "filters": filters,
+                "pagination": {"offset": 0, "pageSize": 100},
+            })
+            return sorted(result.get("result") or [], key=lambda item: item.get("popularity") or 0, reverse=True)
+        except Exception as exc:
+            console.print(f"[red]Error fetching keyword suggestions: {exc}[/red]")
+            return []
 
     # =========================================================================
     # Geo Targeting Operations
@@ -1306,6 +1372,7 @@ class SearchAdsClient:
         budget: float,
         start_date: str,
         end_date: str,
+        currency: str = "USD",
         **kwargs: Any,
     ) -> Optional[dict[str, Any]]:
         """Create a new budget order.
@@ -1323,7 +1390,7 @@ class SearchAdsClient:
         try:
             bo_data: dict[str, Any] = {
                 "name": name,
-                "budget": {"amount": str(budget), "currency": "USD"},
+                "budget": {"amount": str(budget), "currency": currency.upper()},
                 "startDate": start_date,
                 "endDate": end_date,
             }
@@ -1488,17 +1555,31 @@ class SearchAdsClient:
             return []
 
     def get_app_preview_device_sizes(self) -> list[dict[str, Any]]:
-        """Get creative app mapping device sizes for ad previews.
-
-        Returns:
-            List of device size records
-        """
-        try:
-            response = self._request("GET", "/creativeappmappings/devices")
-            return response.get("data", []) if isinstance(response, dict) else []
-        except Exception as e:
-            console.print(f"[red]Error fetching device sizes: {e}[/red]")
+        """Get available asset dimensions by device for the active app."""
+        if self.app_config is None:
             return []
+        devices = {}
+        assets = {}
+        for page in self.get_product_pages(self.app_config.app_id):
+            for locale in self.get_product_page_locales(self.app_config.app_id, page["id"]):
+                for device, group in (locale.get("assetsByDevice") or {}).items():
+                    for reference in group.get("assets") or []:
+                        asset_id = reference.get("assetId")
+                        if not asset_id:
+                            continue
+                        if asset_id not in assets:
+                            try:
+                                response = self._platform_request("GET", f"/assets/{UUID(asset_id)}")
+                            except (ConnectionError, ValueError) as exc:
+                                console.print(f"[red]Error fetching an app asset's dimensions: {exc}[/red]")
+                                assets[asset_id] = {}
+                            else:
+                                assets[asset_id] = (response.get("result") or {}).get("assetDetails") or {}
+                        dimensions = assets[asset_id]
+                        if dimensions.get("width") and dimensions.get("height"):
+                            key = device, dimensions["width"], dimensions["height"]
+                            devices[key] = {"deviceClass": device, "width": key[1], "height": key[2]}
+        return list(devices.values())
 
     # =========================================================================
     # Ad Operations
@@ -1857,72 +1938,64 @@ class SearchAdsClient:
         granularity: str = "DAILY",
         conditions: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[dict[str, Any]]:
-        """Create a custom (impression share) report (async).
-
-        Max 10 per 24 hours, max 30-day date range.
-
-        Args:
-            name: Report name
-            start_time: Start date (YYYY-MM-DD)
-            end_time: End date (YYYY-MM-DD)
-            granularity: DAILY, WEEKLY, or MONTHLY
-            conditions: Optional selector conditions
-
-        Returns:
-            Report object with id, state (QUEUED), etc., or None on failure
-        """
+        """Run v1 impression share synchronously and save the result for list/get."""
+        if not self.app_config or not self.app_config.app_id:
+            raise ValueError("Select an app before querying impression share")
+        period = {"DAILY": "DAILY", "WEEKLY": "WEEKLY_SUN_SAT"}.get(granularity)
+        if not period:
+            raise ValueError("Apple Ads v1 impression share supports daily or Sunday–Saturday weekly reports")
+        filters = [filter_by("promotedObjectId", [str(self.app_config.app_id)], "IN")]
+        for condition in conditions or []:
+            field = {"adamId": "promotedObjectId", "countryOrRegion": "countryOrRegion",
+                     "countryOrRegionCode": "countryOrRegion", "searchTermText": "searchTerm"}.get(
+                condition["field"], condition["field"]
+            )
+            if field == "promotedObjectId":
+                raise ValueError("Select a different app to change the impression share scope")
+            operator = condition.get("operator", "EQUALS")
+            values = condition.get("values", condition.get("value"))
+            if isinstance(values, list) and len(values) == 1 and operator == "EQUALS":
+                values = values[0]
+            filters.append(filter_by(field, values, operator))
+        if not any(item["field"] == "countryOrRegion" for item in filters):
+            if self.app_config.default_countries:
+                filters.append(filter_by("countryOrRegion", self.app_config.default_countries, "IN"))
         try:
-            body: dict[str, Any] = {
-                "name": name,
-                "startTime": start_time,
-                "endTime": end_time,
-                "granularity": granularity,
-            }
-            if conditions:
-                body["selector"] = {"conditions": conditions}
-
-            response = self._request("POST", "/custom-reports", data=body)
-            return response.get("data") if isinstance(response, dict) else response
-        except Exception as e:
-            console.print(f"[red]Error creating custom report: {e}[/red]")
+            rows = self._impression_share(filters, start_time, end_time, period)
+            report_id = str(uuid4())
+            report_dir = CUSTOM_REPORTS_DIR / str(self.ad_account_id)
+            report_path = report_dir / f"{report_id}.json"
+            report = {"id": report_id, "name": name, "startTime": start_time, "endTime": end_time,
+                      "state": "COMPLETED", "granularity": granularity, "rows": rows,
+                      "rowCount": len(rows), "localPath": str(report_path)}
+            report_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", dir=report_dir, delete=False) as handle:
+                temp_path = Path(handle.name)
+                try:
+                    json.dump(report, handle, ensure_ascii=False)
+                    handle.flush()
+                    temp_path.replace(report_path)
+                finally:
+                    temp_path.unlink(missing_ok=True)
+            return report
+        except (ConnectionError, OSError, ValueError) as exc:
+            console.print(f"[red]Error creating impression share report: {exc}[/red]")
             return None
 
     def get_custom_report(self, report_id: str) -> Optional[dict[str, Any]]:
-        """Get a custom report by ID.
-
-        When state is COMPLETED, the response includes a downloadUri.
-
-        Args:
-            report_id: The custom report ID
-
-        Returns:
-            Report object or None on failure
-        """
+        """Load a saved v1 impression share report."""
         try:
-            response = self._request("GET", f"/custom-reports/{report_id}")
-            return response.get("data") if isinstance(response, dict) else response
-        except Exception as e:
-            console.print(f"[red]Error fetching custom report {report_id}: {e}[/red]")
+            filename = f"{UUID(report_id)}.json"
+            return json.loads((CUSTOM_REPORTS_DIR / str(self.ad_account_id) / filename).read_text())
+        except (OSError, ValueError):
             return None
 
     def get_all_custom_reports(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Get all custom reports.
-
-        Args:
-            limit: Maximum reports to return (max 50)
-
-        Returns:
-            List of custom report objects
-        """
-        try:
-            params = {"limit": min(limit, 50), "offset": 0}
-            response = self._request("GET", "/custom-reports", params=params)
-            if isinstance(response, dict):
-                return response.get("data", [])
-            return []
-        except Exception as e:
-            console.print(f"[red]Error fetching custom reports: {e}[/red]")
-            return []
+        """List the most recent local reports."""
+        report_dir = CUSTOM_REPORTS_DIR / str(self.ad_account_id)
+        reports = sorted(report_dir.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+        return [report for path in reports[:max(0, min(limit, 50))]
+                if (report := self.get_custom_report(path.stem))]
 
     # =========================================================================
     # Ad-Level Reports
@@ -1948,8 +2021,8 @@ class SearchAdsClient:
         Returns:
             List of report rows
         """
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {
@@ -2001,8 +2074,8 @@ class SearchAdsClient:
         Returns:
             List of report rows (with insights containing bid recommendations)
         """
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {
@@ -2054,8 +2127,8 @@ class SearchAdsClient:
         Returns:
             List of search term report rows
         """
-        end = end_date or datetime.now()
-        start = start_date or (end - timedelta(days=30))
+        default_start, end = report_window(30, end_date)
+        start = start_date or default_start
 
         try:
             report_request = {

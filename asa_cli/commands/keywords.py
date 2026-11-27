@@ -231,7 +231,7 @@ def add_keywords(
         "-t",
         help="Campaign type: brand, category, competitor",
     ),
-    bid: Optional[float] = typer.Option(None, "--bid", "-b", help="Bid amount (USD)"),
+    bid: Optional[float] = typer.Option(None, "--bid", "-b", help="Bid amount in the account currency"),
     dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Preview without adding"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation prompt"),
 ):
@@ -286,7 +286,7 @@ def add_keywords(
     console.print(f"\nKeywords: [cyan]{', '.join(keyword_list)}[/cyan]")
     console.print(f"Target: [cyan]{campaign_type.value.upper()}[/cyan] campaign")
     if bid:
-        console.print(f"Bid: [cyan]${bid}[/cyan]")
+        console.print(f"Bid: [cyan]{bid}[/cyan]")
 
     console.print("\n[bold]Routing Plan:[/bold]")
     console.print(f"  1. Add as EXACT to {target_campaign.get('name')}")
@@ -325,6 +325,7 @@ def add_keywords(
             keywords=keyword_list,
             match_type=MatchType.EXACT,
             bid_amount=bid,
+            currency=client.account_currency,
         )
 
     if added:
@@ -338,7 +339,7 @@ def add_keywords(
     else:
         console.print(f"[red]Failed to add keywords to {campaign_type.value} campaign[/red]")
 
-    # Add to discovery campaign
+    confirmed = client.active_exact_keywords(target_id, exact_ad_group["id"], keyword_list)
     if discovery_campaign:
         discovery_id = discovery_campaign.get("id")
         discovery_ad_groups = client.get_ad_groups(discovery_id)
@@ -357,6 +358,7 @@ def add_keywords(
                     keywords=keyword_list,
                     match_type=MatchType.BROAD,
                     bid_amount=bid,
+                    currency=client.account_currency,
                 )
 
             if broad_added:
@@ -364,18 +366,19 @@ def add_keywords(
             elif broad_errors and all(e.get("messageCode") == "DUPLICATE_KEYWORD" for e in broad_errors):
                 console.print("[dim]Keywords already exist in Discovery (broad match)[/dim]")
 
-        # Add as negatives to discovery
-        with console.status("[bold blue]Adding negatives to Discovery..."):
-            added, errors = client.add_negative_keywords(
-                campaign_id=discovery_id,
-                keywords=keyword_list,
-                match_type=MatchType.EXACT,
-            )
+        if confirmed:
+            # Add as negatives to discovery
+            with console.status("[bold blue]Adding negatives to Discovery..."):
+                added, errors = client.add_negative_keywords(
+                    campaign_id=discovery_id,
+                    keywords=confirmed,
+                    match_type=MatchType.EXACT,
+                )
 
-        if added:
-            console.print("[green]Added negative keywords to Discovery[/green]")
-        elif errors and all(e.get("messageCode") == "DUPLICATE_KEYWORD" for e in errors):
-            console.print("[dim]Negative keywords already exist in Discovery[/dim]")
+            if added:
+                console.print("[green]Added negative keywords to Discovery[/green]")
+            elif errors and all(e.get("messageCode") == "DUPLICATE_KEYWORD" for e in errors):
+                console.print("[dim]Negative keywords already exist in Discovery[/dim]")
 
     console.print("\n[bold green]Keyword addition complete![/bold green]")
 
@@ -476,7 +479,7 @@ def promote_keywords(
         "-t",
         help="Target campaign type: brand, category, competitor",
     ),
-    bid: Optional[float] = typer.Option(None, "--bid", "-b", help="Bid amount (USD)"),
+    bid: Optional[float] = typer.Option(None, "--bid", "-b", help="Bid amount in the account currency"),
     dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Preview without changes"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation prompt"),
 ):
@@ -560,6 +563,7 @@ def promote_keywords(
                 keywords=keyword_list,
                 match_type=MatchType.EXACT,
                 bid_amount=bid,
+                currency=client.account_currency,
             )
 
         if added:
@@ -573,12 +577,12 @@ def promote_keywords(
         else:
             console.print(f"[red]Failed to add to {target_type.value}[/red]")
 
-    # Add as negatives to Discovery
-    if discovery_campaign:
+    confirmed = client.active_exact_keywords(target_id, exact_ad_group["id"], keyword_list) if exact_ad_group else []
+    if discovery_campaign and confirmed:
         discovery_id = discovery_campaign.get("id")
 
         with console.status("[bold blue]Adding negatives to Discovery..."):
-            added, errors = client.add_negative_keywords(discovery_id, keyword_list)
+            added, errors = client.add_negative_keywords(discovery_id, confirmed)
 
         if added:
             console.print("[green]Added negatives to Discovery[/green]")
@@ -744,6 +748,7 @@ def update_bid(
         console.print(f"[green]Updated keyword {keyword_id} bid to {bid:.2f} {currency}.[/green]")
     else:
         console.print(f"[red]Failed to update bid for keyword {keyword_id}.[/red]")
+        raise typer.Exit(1)
 
 
 @app.command("pause")

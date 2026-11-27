@@ -1,7 +1,6 @@
 """Automated campaign optimization commands."""
 
 import json
-from datetime import datetime, timedelta
 from typing import Optional
 
 import typer
@@ -10,7 +9,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.table import Table
 
-from ..api import SearchAdsClient
+from ..api import SearchAdsClient, report_window
 from ..config import (
     CampaignType,
     MatchType,
@@ -94,8 +93,7 @@ def analyze_search_terms(
         min_impressions: Minimum impressions required to consider a term (default 0)
         exclude_terms: List of terms to exclude from analysis (case-insensitive)
     """
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     report_data = client.get_search_terms_report(campaign_id, start, end)
 
@@ -253,6 +251,7 @@ def execute_promotions(
             ad_group_id=exact_ad_group.get("id"),
             keywords=keyword_list,
             match_type=MatchType.EXACT,
+            currency=client.account_currency,
         )
 
     if added and len(added) > 0:
@@ -270,8 +269,12 @@ def execute_promotions(
         console.print(f"[red]✗ Failed to add keywords to target campaign[/red]")
         return 0, len(winners)
 
+    confirmed = client.active_exact_keywords(target_id, exact_ad_group["id"], keyword_list)
+    if not confirmed:
+        return 0, len(winners)
+
     with console.status("[bold blue]Adding negatives to Discovery..."):
-        neg_added, neg_errors = client.add_negative_keywords(discovery_id, keyword_list)
+        neg_added, neg_errors = client.add_negative_keywords(discovery_id, confirmed)
 
     if neg_added and len(neg_added) > 0:
         console.print(f"[green]✓ Added {len(neg_added)} negatives to Discovery[/green]")
@@ -286,7 +289,7 @@ def execute_promotions(
         console.print(f"[yellow]⚠ Could not add negatives to Discovery[/yellow]")
 
     # Return count based on what was actually promoted
-    promoted_count = len(added) if isinstance(added, list) else len(keyword_list)
+    promoted_count = len(confirmed)
     return promoted_count, 0
 
 

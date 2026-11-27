@@ -1,6 +1,6 @@
 """Reporting commands."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
 import typer
@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from ..api import SearchAdsClient
+from ..api import SearchAdsClient, report_window
 from ..config import CampaignType, get_current_app_config, is_multi_app, load_credentials, parse_campaign_name
 
 app = typer.Typer(help="Reporting and analytics commands")
@@ -71,8 +71,9 @@ def report_summary(
     client = SearchAdsClient(credentials)
 
     # Determine date range
-    end = parse_date(end_date) if end_date else datetime.now()
-    start = parse_date(start_date) if start_date else (end - timedelta(days=days))
+    start, end = report_window(days, parse_date(end_date) if end_date else None)
+    if start_date:
+        start = parse_date(start_date)
 
     console.print(
         Panel(
@@ -206,8 +207,7 @@ def report_keywords(
 
     client = SearchAdsClient(credentials)
 
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     # Select campaign if not provided
     if campaign_id is None:
@@ -337,8 +337,7 @@ def report_adgroups(
 
     client = SearchAdsClient(credentials)
 
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     # Get campaigns to report on
     campaigns_to_report = []
@@ -487,12 +486,7 @@ def report_impression_share(
     limit: int = typer.Option(50, "--limit", "-l", help="Max keywords to show"),
     all_campaigns: bool = typer.Option(False, "--all", "-a", help="Show impression share for all campaigns"),
 ):
-    """Show impression share (Share of Voice) report for keywords.
-
-    Displays how your keywords perform relative to the total available
-    impressions in the market. Higher TTR (Tap-Through Rate) with low
-    impression share suggests an opportunity to increase bids.
-    """
+    """Show App Store search-term impression share and campaign keyword performance."""
     credentials = load_credentials()
     if not credentials:
         console.print("[red]No credentials configured. Run 'asa config setup' first.[/red]")
@@ -500,8 +494,8 @@ def report_impression_share(
 
     client = SearchAdsClient(credentials)
 
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    days = min(days, 30)
+    start, end = report_window(days)
 
     # Get campaigns to report on
     campaigns_to_report = []
@@ -559,16 +553,39 @@ def report_impression_share(
         )
     )
 
+    reported_scopes = set()
     for campaign in campaigns_to_report:
         cid = campaign.get("id")
         cname = campaign.get("name", "Unknown")
         ctype = get_campaign_type_label(cname, app_name=_resolve_app_name())
 
-        with console.status(f"[bold blue]Fetching {cname} impression share data..."):
-            report_data = client.get_impression_share_report(cid, start, end)
+        scope = campaign.get("adamId"), tuple(sorted(campaign.get("countriesOrRegions") or []))
+        if scope not in reported_scopes:
+            reported_scopes.add(scope)
+            try:
+                share_data = client.get_impression_share_report(cid, start, end)
+            except (ConnectionError, ValueError) as exc:
+                console.print(f"[red]Could not retrieve App Store impression share: {exc}[/red]")
+                raise typer.Exit(1) from exc
+            if share_data:
+                table = Table(title="App Store Search-Term Impression Share")
+                for heading in ("Date", "Country", "Search Term", "Share Range", "Rank"):
+                    table.add_column(heading)
+                share_data.sort(key=lambda row: row.get("day", ""), reverse=True)
+                for item in share_data[:limit]:
+                    low, high = item.get("lowImpressionShare"), item.get("highImpressionShare")
+                    share = f"{low:.0%}–{high:.0%}" if low is not None and high is not None else "-"
+                    table.add_row(item.get("day") or "-", item.get("countryOrRegion") or "-",
+                                  item.get("searchTerm") or "-", share, str(item.get("rank") or "-"))
+                console.print(table)
+            else:
+                console.print("[yellow]No App Store search-term impression share for this period.[/yellow]")
+
+        with console.status(f"[bold blue]Fetching {cname} keyword performance..."):
+            report_data = client.get_keyword_report(cid, start, end)
 
         if not report_data:
-            console.print(f"[yellow]{ctype}: No impression share data[/yellow]")
+            console.print(f"[yellow]{ctype}: No keyword performance data[/yellow]")
             continue
 
         # Process and filter keywords
@@ -619,7 +636,7 @@ def report_impression_share(
             console.print(f"[yellow]{ctype}: No keywords met filter criteria[/yellow]")
             continue
 
-        table = Table(title=f"{ctype} - Impression Share", show_header=True, header_style="bold magenta")
+        table = Table(title=f"{ctype} - Keyword Performance", show_header=True, header_style="bold magenta")
         table.add_column("Keyword")
         table.add_column("Match", style="dim")
         table.add_column("Status")
@@ -638,7 +655,6 @@ def report_impression_share(
         total_spend = sum(k["spend"] for k in keywords)
 
         for kw in keywords:
-            # Impression share within this campaign (relative to top keyword)
             status_style = "green" if kw["status"] == "ACTIVE" else "yellow" if kw["status"] == "PAUSED" else "dim"
 
             # Color TTR based on performance
@@ -681,13 +697,6 @@ def report_impression_share(
 
         console.print(table)
 
-        # Insights
-        high_ttr_low_impr = [k for k in keywords if k["ttr"] >= 8 and k["impressions"] < total_impressions * 0.1]
-        if high_ttr_low_impr:
-            console.print("\n[bold cyan]💡 Opportunity:[/bold cyan] Keywords with high TTR but low impression share:")
-            for kw in high_ttr_low_impr[:3]:
-                console.print(f"  • {kw['keyword']} (TTR: {kw['ttr']:.1f}%) - Consider increasing bid")
-
         console.print()
 
 
@@ -708,8 +717,7 @@ def report_search_terms(
 
     client = SearchAdsClient(credentials)
 
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     # Find Discovery campaign if not specified
     if campaign_id is None:
@@ -861,10 +869,9 @@ def report_search_terms(
 def report_custom(
     days: int = typer.Option(30, "--days", "-d", help="Number of days (max 30)"),
     name: str = typer.Option("Impression Share Report", "--name", "-n", help="Report name"),
+    granularity: str = typer.Option("DAILY", "--granularity", "-g", help="DAILY or WEEKLY"),
 ):
-    """Create a custom impression share report, poll until complete, and display results."""
-    import time as _time
-
+    """Create and save a local Apple Ads v1 impression-share report."""
     credentials = load_credentials()
     if not credentials:
         console.print("[red]No credentials configured. Run 'asa config setup' first.[/red]")
@@ -874,8 +881,7 @@ def report_custom(
 
     # Cap at 30 days (API max)
     days = min(days, 30)
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     start_str = start.strftime("%Y-%m-%d")
     end_str = end.strftime("%Y-%m-%d")
@@ -887,57 +893,19 @@ def report_custom(
         )
     )
 
-    with console.status("[bold blue]Creating custom report..."):
-        report = client.create_custom_report(name, start_str, end_str)
+    try:
+        with console.status("[bold blue]Creating custom report..."):
+            report = client.create_custom_report(name, start_str, end_str, granularity=granularity.upper())
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
 
     if not report:
         console.print("[red]Failed to create custom report.[/red]")
         raise typer.Exit(1)
 
-    report_id = report.get("id")
-    state = report.get("state", "UNKNOWN")
-    console.print(f"Report created: [cyan]{report_id}[/cyan] (state: {state})")
-
-    # Poll until complete (max 5 minutes)
-    max_polls = 30
-    poll_count = 0
-
-    with console.status("[bold blue]Waiting for report to complete...") as status:
-        while state not in ("COMPLETED", "FAILED") and poll_count < max_polls:
-            _time.sleep(10)
-            poll_count += 1
-            status.update(f"[bold blue]Polling report status... ({poll_count}/{max_polls})")
-            report = client.get_custom_report(report_id)
-            if not report:
-                console.print("[red]Failed to fetch report status.[/red]")
-                raise typer.Exit(1)
-            state = report.get("state", "UNKNOWN")
-
-    if state == "FAILED":
-        console.print("[red]Report generation failed.[/red]")
-        raise typer.Exit(1)
-
-    if state != "COMPLETED":
-        console.print(f"[yellow]Report still processing after {max_polls * 10}s (state: {state}).[/yellow]")
-        console.print(f"Check later with: [cyan]asa reports custom-get {report_id}[/cyan]")
-        return
-
-    download_uri = report.get("downloadUri")
-    if download_uri:
-        console.print(f"[green]Report complete![/green] Download: {download_uri}")
-    else:
-        console.print("[green]Report complete![/green]")
-
-    # Display available report data
-    table = Table(title="Custom Report Results", show_header=True, header_style="bold magenta")
-    table.add_column("Field")
-    table.add_column("Value")
-
-    for key, value in report.items():
-        if key != "downloadUri":
-            table.add_row(str(key), str(value)[:80])
-
-    console.print(table)
+    console.print(f"Report saved: [cyan]{report['id']}[/cyan] ({report['rowCount']} rows)")
+    console.print(report["localPath"])
 
 
 @app.command("custom-list")
@@ -1024,12 +992,10 @@ def report_custom_get(
     table.add_column("Value")
 
     for key, value in report.items():
-        table.add_row(str(key), str(value)[:100])
+        if key != "rows":
+            table.add_row(str(key), str(value))
 
     console.print(table)
-
-    if state == "COMPLETED" and report.get("downloadUri"):
-        console.print(f"\n[green]Download URI:[/green] {report['downloadUri']}")
 
 
 @app.command("ads")
@@ -1046,8 +1012,7 @@ def report_ads(
 
     client = SearchAdsClient(credentials)
 
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     # Get campaigns to report on
     campaigns_to_report = []
@@ -1181,8 +1146,7 @@ def report_bid_recommendations(
 
     client = SearchAdsClient(credentials)
 
-    end = datetime.now()
-    start = end - timedelta(days=days)
+    start, end = report_window(days)
 
     # Get campaigns to report on
     campaigns_to_report = []
@@ -1241,6 +1205,7 @@ def report_bid_recommendations(
 
     total_keywords = 0
     below_suggestion = 0
+    compared_keywords = 0
 
     for campaign in campaigns_to_report:
         cid = campaign.get("id")
@@ -1269,7 +1234,7 @@ def report_bid_recommendations(
             rows = []
             for row in report_data:
                 metadata = row.get("metadata", {})
-                insights = row.get("insights", {})
+                insights = row.get("insights") or {}
                 metrics = row.get("total", {})
 
                 keyword = metadata.get("keyword", "?")
@@ -1280,9 +1245,11 @@ def report_bid_recommendations(
                 current_bid = float(bid_data.get("amount", 0)) if bid_data else 0
 
                 # Suggested bid from insights
-                bid_rec = insights.get("bidRecommendation", {})
-                suggested_data = bid_rec.get("suggestedBidAmount", {})
-                suggested_bid = float(suggested_data.get("amount", 0)) if suggested_data else 0
+                bid_rec = insights.get("bidRecommendation") or {}
+                suggested_data = bid_rec.get("suggestedBidAmount")
+                if isinstance(suggested_data, dict):
+                    suggested_data = suggested_data.get("amount")
+                suggested_bid = float(suggested_data) if suggested_data else None
 
                 impressions = metrics.get("impressions", 0)
                 taps = metrics.get("taps", 0)
@@ -1293,7 +1260,7 @@ def report_bid_recommendations(
                     "keyword_id": keyword_id,
                     "current_bid": current_bid,
                     "suggested_bid": suggested_bid,
-                    "difference": suggested_bid - current_bid,
+                    "difference": suggested_bid - current_bid if suggested_bid and current_bid else None,
                     "impressions": impressions,
                     "taps": taps,
                     "installs": installs,
@@ -1303,7 +1270,7 @@ def report_bid_recommendations(
                 continue
 
             # Sort by difference (biggest gap first)
-            rows.sort(key=lambda x: -x["difference"])
+            rows.sort(key=lambda row: row["difference"] if row["difference"] is not None else float("-inf"), reverse=True)
 
             table = Table(
                 title=f"{ctype} / {ag_name} - Bid Recommendations",
@@ -1322,22 +1289,16 @@ def report_bid_recommendations(
                 total_keywords += 1
                 diff = r["difference"]
 
-                # Color code: green if current >= suggested, red if significantly below
-                if diff <= 0:
-                    bid_style = "green"
-                elif diff < 0.50:
-                    bid_style = "yellow"
-                    below_suggestion += 1
-                else:
-                    bid_style = "red"
-                    below_suggestion += 1
+                diff_str = "-"
+                if diff is not None:
+                    compared_keywords += 1
+                    if diff > 0:
+                        below_suggestion += 1
+                    style = "green" if diff <= 0 else "yellow" if diff < 0.50 else "red"
+                    diff_str = f"[{style}]{'+' if diff <= 0 else '-'}{format_currency(abs(diff))}[/{style}]"
 
-                diff_str = f"[{bid_style}]{'+' if diff <= 0 else ''}{format_currency(abs(diff))}[/{bid_style}]"
-                if diff > 0:
-                    diff_str = f"[{bid_style}]-{format_currency(diff)}[/{bid_style}]"
-
-                current_str = format_currency(r["current_bid"]) if r["current_bid"] > 0 else "-"
-                suggested_str = format_currency(r["suggested_bid"]) if r["suggested_bid"] > 0 else "-"
+                current_str = format_currency(r["current_bid"]) if r["current_bid"] else "-"
+                suggested_str = format_currency(r["suggested_bid"]) if r["suggested_bid"] else "-"
 
                 table.add_row(
                     r["keyword"][:30],
@@ -1360,7 +1321,8 @@ def report_bid_recommendations(
                 f"Total keywords: {total_keywords}\n"
                 f"Below suggestion: [{'red' if below_suggestion > 0 else 'green'}]"
                 f"{below_suggestion}[/{'red' if below_suggestion > 0 else 'green'}]\n"
-                f"At or above: [green]{total_keywords - below_suggestion}[/green]",
+                f"At or above: [green]{compared_keywords - below_suggestion}[/green]\n"
+                f"Without a comparable bid: {total_keywords - compared_keywords}",
                 expand=False,
             )
         )
